@@ -1,0 +1,1377 @@
+// ==UserScript==
+// @name         B站小工具
+// @name:en      Bilibili Toolkit
+// @namespace    https://github.com/dtsummery/bili-toolkit
+// @version      2.0.0
+// @description  B站实用小工具集合：播放器快捷键防误触（保留方向键与 Esc，6 类按键自由开关，双层拦截防误触三连）与 B 站首页推广视频屏蔽（接口过滤 + 卡片隐藏自动补位）。模块化独立开关，内置统一设置面板。
+// @description:en Bilibili toolkit: player shortcut blocker (preserves arrow keys & Esc) and homepage promoted-video blocker. Modular toggles with a unified settings panel.
+// @author       dtsummery
+// @license      MIT
+// @icon         https://static.hdslb.com/images/favicon.ico
+// @match        https://www.bilibili.com/*
+// @match        https://player.bilibili.com/*
+// @match        https://*.bilibili.com/*
+// @match        *://*.bilibili.com/*
+// @grant        none
+// @run-at       document-start
+// ==/UserScript==
+
+/** 本文件由 scripts/build.mjs 自动生成，请勿直接手改；源码位于 src/ 目录。 */
+(function () {
+  "use strict";
+  const __defs = Object.create(null);
+  const __cache = Object.create(null);
+  function __define(id, factory) { __defs[id] = factory; }
+  function __require(id) {
+    if (!(id in __cache)) {
+      if (!(id in __defs)) throw new Error("Bundle module missing: " + id);
+      const exports = {};
+      __cache[id] = exports;
+      __defs[id](exports, __require);
+    }
+    return __cache[id];
+  }
+
+  __define("src/core/store.js", function (__exports, __require) {
+    const STORE_KEY = "bili-toolkit:config:v1";
+    const LEGACY_SHORTCUT_STORE_KEY = "qwerg-disabled-v3";
+
+    /**
+     * 统一本地存储：localStorage 键 bili-toolkit:config:v1
+     * 结构：{ version: 1, modules: { [id]: { enabled, options } }, ui: { showEntry } }
+     * 所有读写都包 try/catch，隐私模式禁用 localStorage 时退化为内存配置。
+     */
+    function createStore(storage) {
+      const mem = { version: 1, modules: {}, ui: {} };
+
+      function readAll() {
+        let raw = null;
+        try {
+          if (storage && typeof storage.getItem === 'function') raw = storage.getItem(STORE_KEY);
+        } catch (e) { return mem; }
+        if (!raw) return mem;
+        try {
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object') return mem;
+          return {
+            version: 1,
+            modules: parsed.modules && typeof parsed.modules === 'object' ? parsed.modules : {},
+            ui: parsed.ui && typeof parsed.ui === 'object' ? parsed.ui : {},
+          };
+        } catch (e) {
+          return mem;
+        }
+      }
+
+      function writeAll(state) {
+        try {
+          if (storage && typeof storage.setItem === 'function') {
+            storage.setItem(STORE_KEY, JSON.stringify(state));
+          }
+        } catch (e) { /* 忽略写入失败 */ }
+      }
+
+      return {
+        readAll,
+        getModuleEntry(id) {
+          const all = readAll();
+          return all.modules[id] && typeof all.modules[id] === 'object' ? all.modules[id] : null;
+        },
+        saveModuleEntry(id, entry) {
+          const all = readAll();
+          all.modules[id] = JSON.parse(JSON.stringify(entry));
+          writeAll(all);
+        },
+        getUi() { return readAll().ui || {}; },
+        saveUi(patch) {
+          const all = readAll();
+          all.ui = Object.assign({}, all.ui, patch);
+          writeAll(all);
+        },
+        readLegacyShortcutOptions() {
+          let raw = null;
+          try {
+            if (storage && typeof storage.getItem === 'function') raw = storage.getItem(LEGACY_SHORTCUT_STORE_KEY);
+          } catch (e) { return null; }
+          if (!raw) return null;
+          try {
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : null;
+          } catch (e) { return null; }
+        },
+      };
+    }
+
+    Object.assign(__exports, {"STORE_KEY": STORE_KEY, "LEGACY_SHORTCUT_STORE_KEY": LEGACY_SHORTCUT_STORE_KEY, "createStore": createStore});
+  });
+
+  __define("src/core/registry.js", function (__exports, __require) {
+    /**
+     * 模块注册表：统一管理模块的启用状态、选项持久化、生命周期与面板模型。
+     * 模块定义接口（definition）：
+     *   id, name, description, defaultEnabled (默认 true), defaults,
+     *   normalize(rawOptions),
+     *   initialOptions?(env, store) 首次无保存配置时的初始选项（用于旧配置迁移）,
+     *   create(ctx) -> instance
+     * ctx 提供给实例：
+     *   env, isEnabled(), getOptions(), updateOptions(nextRaw), setEnabled(on), notify()
+     * instance 可实现：
+     *   init(), sync(), dispose(),
+     *   getPanelModel() -> { toggles, actions, hint },
+     *   runAction(actionId),
+     *   getStats() -> object
+     */
+    function createModuleRegistry(env, store) {
+      const entries = new Map();
+      const order = [];
+      let changeListener = null;
+
+      function persist(entry) {
+        store.saveModuleEntry(entry.def.id, {
+          enabled: entry.enabled === true,
+          options: entry.options,
+        });
+      }
+
+      const api = {
+        onChange(fn) { changeListener = fn; },
+        register(def) {
+          if (!def || !def.id || typeof def.create !== 'function') {
+            throw new Error('Invalid module definition');
+          }
+          if (entries.has(def.id)) throw new Error('Duplicate module id: ' + def.id);
+
+          const saved = store.getModuleEntry(def.id);
+          const defaultEnabled = def.defaultEnabled !== false;
+          const enabled = saved && typeof saved.enabled === 'boolean' ? saved.enabled : defaultEnabled;
+          const baseOptions = saved && saved.options && typeof saved.options === 'object'
+            ? saved.options
+            : (typeof def.initialOptions === 'function' ? def.initialOptions(env, store) : def.defaults);
+          const options = def.normalize(baseOptions);
+
+          const entry = { def, enabled, options, instance: null };
+          entries.set(def.id, entry);
+          order.push(def.id);
+
+          const ctx = {
+            env,
+            isEnabled: () => entry.enabled === true,
+            getOptions: () => entry.options,
+            updateOptions(nextRaw) {
+              entry.options = def.normalize(nextRaw);
+              persist(entry);
+              if (entry.instance && typeof entry.instance.sync === 'function') entry.instance.sync();
+              api.notify();
+            },
+            setEnabled(on) { api.setEnabled(def.id, on); },
+            notify() { api.notify(); },
+          };
+          entry.instance = def.create(ctx) || {};
+          return entry;
+        },
+        startAll() {
+          for (const id of order) {
+            const entry = entries.get(id);
+            if (entry.instance && typeof entry.instance.init === 'function') entry.instance.init();
+          }
+          api.syncAll();
+        },
+        syncAll() {
+          for (const id of order) {
+            const entry = entries.get(id);
+            if (entry.instance && typeof entry.instance.sync === 'function') entry.instance.sync();
+          }
+          api.notify();
+        },
+        notify() {
+          if (typeof changeListener === 'function') changeListener();
+        },
+        getEntry(id) { return entries.get(id) || null; },
+        getInstance(id) { const e = entries.get(id); return e ? e.instance : null; },
+        setEnabled(id, on) {
+          const entry = entries.get(id);
+          if (!entry) return false;
+          entry.enabled = on === true;
+          persist(entry);
+          if (entry.instance && typeof entry.instance.sync === 'function') entry.instance.sync();
+          api.notify();
+          return true;
+        },
+        setOption(id, key, value) {
+          const entry = entries.get(id);
+          if (!entry) return false;
+          entry.options = entry.def.normalize(Object.assign({}, entry.options, { [key]: value }));
+          persist(entry);
+          if (entry.instance && typeof entry.instance.sync === 'function') entry.instance.sync();
+          api.notify();
+          return true;
+        },
+        runAction(id, actionId) {
+          const entry = entries.get(id);
+          if (!entry || !entry.instance || typeof entry.instance.runAction !== 'function') return false;
+          entry.instance.runAction(actionId);
+          api.notify();
+          return true;
+        },
+        resetAll() {
+          for (const id of order) {
+            const entry = entries.get(id);
+            entry.enabled = entry.def.defaultEnabled !== false;
+            entry.options = entry.def.normalize(entry.def.defaults);
+            persist(entry);
+          }
+          api.syncAll();
+          api.notify();
+        },
+        list() {
+          return order.map((id) => {
+            const e = entries.get(id);
+            return {
+              id: e.def.id,
+              name: e.def.name,
+              description: e.def.description,
+              enabled: e.enabled === true,
+              options: e.options,
+              panel: e.instance && typeof e.instance.getPanelModel === 'function' ? e.instance.getPanelModel() : { toggles: [], actions: [] },
+              stats: e.instance && typeof e.instance.getStats === 'function' ? e.instance.getStats() : {},
+            };
+          });
+        },
+      };
+
+      return api;
+    }
+
+    Object.assign(__exports, {"createModuleRegistry": createModuleRegistry});
+  });
+
+  __define("src/modules/shortcut-blocker.js", function (__exports, __require) {
+    /**
+     * 模块：快捷键防误触（完整保留自 v1.5.0「B站快捷键禁用」）
+     * 双层拦截：1) window/document 捕获阶段截停；2) 包装 addEventListener 短路站方 handler。
+     * 放行：方向键、Esc、Tab、F1-F12、修饰键、Ctrl/Alt/Meta 组合键、输入法组合中、输入框/可编辑区。
+     */
+
+    const SHORTCUT_VERSION_COMPAT = "2.0.0";
+
+    const SHORTCUT_GROUPS = [
+      { id: "letters", label: "字母", desc: "Q 点赞 · W 投币 · E 收藏 · R 三连 · G 关注 · F 全屏 · M 静音 · D 弹幕" },
+      { id: "digits", label: "数字", desc: "Shift+1/2/3… 倍速" },
+      { id: "symbols", label: "符号", desc: "[ ] 多P 上/下一个" },
+      { id: "space", label: "空格", desc: "播放 / 暂停" },
+      { id: "enter", label: "回车", desc: "发弹幕（输入框内仍可正常回车）" },
+      { id: "media", label: "媒体键", desc: "键盘上的 play/pause 等" },
+    ];
+
+    const PASS_KEYS = {};
+    [
+      "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+      "Escape", "Esc",
+      "Tab",
+      "Control", "Alt", "Shift", "Meta", "CapsLock", "ContextMenu",
+      "Home", "End", "PageUp", "PageDown", "Insert", "Delete",
+      "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    ].forEach(function (k) { PASS_KEYS[k] = 1; });
+
+    const PAGE_KEY_EVENTS = { keydown: 1, keyup: 1, keypress: 1 };
+
+    function isTypingEvent(e) {
+      let node = null;
+      if (e && typeof e.composedPath === "function") {
+        const path = e.composedPath();
+        if (path && path.length) node = path[0];
+      }
+      if (!node && e) node = e.target;
+      while (node && node.nodeType === 3) node = node.parentNode;
+      if (!node || node.nodeType !== 1) return false;
+      if (node.isContentEditable) return true;
+      if (node.closest && node.closest('[contenteditable=""], [contenteditable="true"]')) return true;
+      const tag = node.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    }
+
+    function groupOfKey(e) {
+      const code = e && typeof e.code === 'string' ? e.code : '';
+      const key = e && typeof e.key === 'string' ? e.key : '';
+
+      if (/^(Media|AudioVolume)/.test(key)) return "media";
+      if (code === "Space") return "space";
+      if (code === "Enter" || code === "NumpadEnter") return "enter";
+      if (/^Key[A-Z]$/.test(code)) return "letters";
+      if (/^Digit[0-9]$/.test(code) || /^Numpad[0-9]$/.test(code)) return "digits";
+      if (/^Bracket(Left|Right)$/.test(code)) return "symbols";
+
+      if (!code) {
+        if (key === " " || key === "Spacebar") return "space";
+        if (key === "Enter") return "enter";
+        if (/^[a-zA-Z]$/.test(key)) return "letters";
+        if (/^[0-9]$/.test(key)) return "digits";
+        if (/^[\[\]]$/.test(key)) return "symbols";
+      }
+      return null;
+    }
+
+    /** 判断按键事件：返回 { block, group, reason }，groups 为 6 个类别布尔值映射。 */
+    function blockReasonFor(e, groups) {
+      const group = groupOfKey(e);
+      if (!group) return { block: false, group: null, reason: "非受管按键" };
+      if (isTypingEvent(e)) return { block: false, group, reason: "焦点在输入框" };
+      if (e.isComposing || e.keyCode === 229) return { block: false, group, reason: "输入法组合中" };
+      if (e.ctrlKey || e.metaKey || e.altKey) return { block: false, group, reason: "组合键放行" };
+      if (PASS_KEYS[e.key]) return { block: false, group, reason: "白名单放行" };
+      if (groups && groups[group] === true) return { block: true, group, reason: "已拦截" };
+      return { block: false, group, reason: "该类别未启用" };
+    }
+
+    function shouldBlockKey(e, groups) {
+      return blockReasonFor(e, groups).block;
+    }
+
+    function swallowEvent(e) {
+      try { e.preventDefault(); } catch (err) { /* 忽略 */ }
+      try { e.returnValue = false; } catch (err) { /* 忽略 */ }
+      try { e.stopImmediatePropagation(); } catch (err) { /* 忽略 */ }
+      try { e.stopPropagation(); } catch (err) { /* 忽略 */ }
+    }
+
+    function defaultGroups() {
+      return { letters: true, digits: true, symbols: true, space: true, enter: true, media: true };
+    }
+
+    function normalizeGroups(raw) {
+      const def = defaultGroups();
+      const out = {};
+      SHORTCUT_GROUPS.forEach(function (g) {
+        out[g.id] = raw && typeof raw[g.id] === 'boolean' ? raw[g.id] : def[g.id];
+      });
+      return out;
+    }
+
+    function createShortcutBlockerDefinition() {
+      return {
+        id: "shortcut-blocker",
+        name: "快捷键防误触",
+        description: "拦播放器快捷键（留方向键与 Esc），防误触点赞投币三连关注；输入框内照常打字",
+        defaultEnabled: true,
+        defaults: defaultGroups(),
+        normalize: normalizeGroups,
+        initialOptions(env, store) {
+          const base = defaultGroups();
+          const legacy = store && typeof store.readLegacyShortcutOptions === 'function' ? store.readLegacyShortcutOptions() : null;
+          if (legacy) {
+            SHORTCUT_GROUPS.forEach(function (g) {
+              if (typeof legacy[g.id] === 'boolean') base[g.id] = legacy[g.id];
+            });
+          }
+          return base;
+        },
+        create(ctx) {
+          const env = ctx.env;
+          const win = env.window;
+          const doc = env.document;
+          const isFrame = win.self !== win.top;
+          const TAG = "[B站小工具:快捷键]";
+
+          const stats = { seen: 0, blocked: 0, hardenHits: 0, last: null };
+          const seenEvents = new WeakSet();
+
+          function onKey(e) {
+            if (!ctx.isEnabled()) return;
+            const group = groupOfKey(e);
+            if (!group) return;
+            stats.seen++;
+            const r = blockReasonFor(e, ctx.getOptions());
+            if (r.block) {
+              swallowEvent(e);
+              stats.blocked++;
+            }
+            stats.last = { key: e.key, group: group, type: e.type, blocked: r.block, reason: r.reason, inFrame: isFrame };
+          }
+
+          function guard(e) {
+            if (!ctx.isEnabled()) return;
+            if (seenEvents.has(e)) return;
+            seenEvents.add(e);
+            onKey(e);
+          }
+
+          function hardenTarget(target) {
+            if (!target || typeof target.addEventListener !== "function") return;
+            if (target.__biliToolkitHarden) return;
+            try { Object.defineProperty(target, '__biliToolkitHarden', { value: true, enumerable: false }); } catch (e) { return; }
+            const own = target.addEventListener;
+            target.addEventListener = function (type, listener, options) {
+              if (PAGE_KEY_EVENTS[type] && typeof listener === 'function' && listener !== guard) {
+                const wrapped = function (event) {
+                  if (ctx.isEnabled() && event && typeof event === 'object' && shouldBlockKey(event, ctx.getOptions())) {
+                    stats.hardenHits++;
+                    swallowEvent(event);
+                    return undefined;
+                  }
+                  return listener.apply(this, arguments);
+                };
+                return own.call(this, type, wrapped, options);
+              }
+              return own.call(this, type, listener, options);
+            };
+          }
+
+          function enabledCount() {
+            const opts = ctx.getOptions();
+            return SHORTCUT_GROUPS.filter(function (g) { return opts[g.id] === true; }).length;
+          }
+
+          function markDom() {
+            try {
+              const root = doc.documentElement;
+              if (!root) return;
+              root.setAttribute('data-qwerg', SHORTCUT_VERSION_COMPAT);
+              root.setAttribute('data-qwerg-keys', enabledCount() + '/' + SHORTCUT_GROUPS.length);
+              root.setAttribute('data-qwerg-stat',
+                'seen=' + stats.seen + ';blocked=' + stats.blocked + ';short=' + stats.hardenHits +
+                ';enabled=' + (ctx.isEnabled() ? '1' : '0') +
+                ';last=' + (stats.last ? stats.last.key + ':' + (stats.last.blocked ? 'blocked' : stats.last.reason) : '-'));
+            } catch (e) { /* 忽略 */ }
+          }
+
+          const instance = {
+            stats,
+            init() {
+              const nativeAdd = env.nativeAdd || (win.EventTarget && win.EventTarget.prototype.addEventListener);
+              nativeAdd.call(win, 'keydown', guard, true);
+              nativeAdd.call(win, 'keyup', guard, true);
+              nativeAdd.call(doc, 'keydown', guard, true);
+              nativeAdd.call(doc, 'keyup', guard, true);
+              hardenTarget(win);
+              hardenTarget(doc);
+              markDom();
+            },
+            sync() { markDom(); },
+            get state() { return ctx.getOptions(); },
+            getPanelModel() {
+              const opts = ctx.getOptions();
+              return {
+                statsText: (ctx.isEnabled() ? '' : '模块已停用 · ') + '拦截类别 ' + enabledCount() + '/' + SHORTCUT_GROUPS.length + ' · 本页拦截 ' + stats.blocked + ' 次',
+                toggles: SHORTCUT_GROUPS.map(function (g) {
+                  return { key: g.id, label: g.label, desc: g.desc, value: opts[g.id] === true };
+                }),
+                actions: [
+                  { id: 'all-on', label: '全部拦截' },
+                  { id: 'all-off', label: '全部放行' },
+                ],
+              };
+            },
+            runAction(actionId) {
+              if (actionId === 'all-on') {
+                const next = {};
+                SHORTCUT_GROUPS.forEach(function (g) { next[g.id] = true; });
+                ctx.updateOptions(next);
+              } else if (actionId === 'all-off') {
+                const next = {};
+                SHORTCUT_GROUPS.forEach(function (g) { next[g.id] = false; });
+                ctx.updateOptions(next);
+              }
+            },
+            getStats() {
+              return { enabled: ctx.isEnabled(), seen: stats.seen, blocked: stats.blocked, hardenHits: stats.hardenHits, last: stats.last, groups: ctx.getOptions() };
+            },
+            setGroup(group, on) {
+              if (!Object.prototype.hasOwnProperty.call(ctx.getOptions(), group)) {
+                console.warn(TAG, '不是受管的类别：', group);
+                return false;
+              }
+              ctx.updateOptions(Object.assign({}, ctx.getOptions(), { [group]: on === true }));
+              return true;
+            },
+            reset() {
+              ctx.updateOptions(defaultGroups());
+              if (!ctx.isEnabled()) ctx.setEnabled(true);
+              try {
+                if (env.localStorage && typeof env.localStorage.removeItem === 'function') env.localStorage.removeItem('qwerg-disabled-v3');
+              } catch (e) { /* 忽略 */ }
+              console.log(TAG, '已重置为全部拦截');
+              return enabledCount();
+            },
+            probe(key) {
+              const fake = { key: String(key), code: '', ctrlKey: false, metaKey: false, altKey: false };
+              const group = groupOfKey(fake);
+              const opts = ctx.getOptions();
+              const out = {
+                key: String(key),
+                归类: group,
+                模块启用: ctx.isEnabled(),
+                受管: group !== null,
+                会拦截: ctx.isEnabled() && group !== null && opts[group] === true,
+                白名单放行: !!PASS_KEYS[fake.key],
+              };
+              console.log('probe', out);
+              return out;
+            },
+            diag() {
+              const opts = ctx.getOptions();
+              const table = SHORTCUT_GROUPS.map(function (g) {
+                return { 类别: g.label, 已启用拦截: opts[g.id] === true, 覆盖: g.desc };
+              });
+              const out = {
+                version: SHORTCUT_VERSION_COMPAT,
+                模块启用: ctx.isEnabled(),
+                在iframe里: isFrame,
+                已启用类别: enabledCount() + '/' + SHORTCUT_GROUPS.length,
+                收到相关按键: stats.seen,
+                实际拦截: stats.blocked,
+                短路站方handler: stats.hardenHits,
+                最近一次: stats.last,
+              };
+              console.log('B站小工具-快捷键', out);
+              if (typeof console.table === 'function') console.table(table);
+              return { seen: stats.seen, blocked: stats.blocked, last: stats.last, state: opts, groups: table };
+            },
+          };
+          return instance;
+        },
+      };
+    }
+
+    Object.assign(__exports, {"SHORTCUT_VERSION_COMPAT": SHORTCUT_VERSION_COMPAT, "SHORTCUT_GROUPS": SHORTCUT_GROUPS, "PASS_KEYS": PASS_KEYS, "isTypingEvent": isTypingEvent, "groupOfKey": groupOfKey, "blockReasonFor": blockReasonFor, "shouldBlockKey": shouldBlockKey, "swallowEvent": swallowEvent, "createShortcutBlockerDefinition": createShortcutBlockerDefinition});
+  });
+
+  __define("src/modules/block-promoted.js", function (__exports, __require) {
+    /**
+     * 模块：首页推广视频屏蔽
+     * 作用范围：仅 B 站首页（www.bilibili.com/ 或 /index.html），不影响视频页与搜索页。
+     * 双保险：
+     *   1. 接口层：拦截首页推荐接口 /x/web-interface/index/top/feed/rcmd 响应，剔除推广条目；
+     *   2. 页面层：首屏原生 CSS 预隐藏（防闪烁）+ DOM 特征识别隐藏外层 .feed-card 格子（自动补位不留空白），
+     *      停用模块时完整恢复原 display 与 DOM 属性，不破坏 Vue 虚拟 DOM 结构（不 remove 节点）。
+     */
+
+    const HIDDEN_ATTR = "data-bili-tool-hidden";
+    const HIDDEN_VALUE = "promoted";
+    const STYLE_ID = "bili-toolkit-promoted-style";
+
+    const AD_MARKER_SELECTOR = ".bili-video-card__info--ad, .ad-feedback-entry, .ad-report, [data-ad-report]";
+    const CANDIDATE_SELECTOR = ".feed-card, .bili-feed-card, .bili-video-card";
+    const NO_INTEREST_SELECTOR = ".bili-video-card__no-interest";
+
+    const HARD_AD_BADGES = ["广告"];
+    const CREATIVE_BADGES = ["推广", "创作推广", "商业推广"];
+
+    function parseHostname(u) {
+      try { return new URL(u, 'https://www.bilibili.com/').hostname.toLowerCase(); } catch (e) { return ''; }
+    }
+
+    /** 商业推广专用跳转/落地域名（cm.bilibili.com、gaoneng.bilibili.com）。 */
+    function isAdLandingHost(urlStr) {
+      if (!urlStr || typeof urlStr !== 'string') return false;
+      const h = parseHostname(urlStr);
+      return h === "cm.bilibili.com" || h === "gaoneng.bilibili.com" || h.endsWith(".gaoneng.bilibili.com");
+    }
+
+    /** 是否为 B 站官方站内链接（视频页、UP主空间、相对路径、b23.tv）；广告落地域与外部域均返回 false。 */
+    function isOfficialBiliLink(urlStr) {
+      if (!urlStr || typeof urlStr !== 'string') return false;
+      const trimmed = urlStr.trim();
+      if (!trimmed) return false;
+      if (!/^https?:\/\//i.test(trimmed)) return trimmed.charAt(0) === '/';
+      if (isAdLandingHost(trimmed)) return false;
+      const h = parseHostname(trimmed);
+      if (!h) return false;
+      return h === "bilibili.com" || h.endsWith(".bilibili.com") || h === "b23.tv";
+    }
+
+    /** 推荐接口匹配：同时兼容旧路径 /x/web-interface/index/top/feed/rcmd 与新 WBI 路径 /x/web-interface/wbi/index/top/feed/rcmd。 */
+    function isRcmdApiUrl(url) {
+      if (!url || typeof url !== 'string') return false;
+      return url.indexOf('/index/top/feed/rcmd') !== -1 && (url.indexOf('api.bilibili.com') !== -1 || url.charAt(0) === '/');
+    }
+    /** 是否处于 B 站首页路径。 */
+    function isHomepageLocation(loc) {
+      if (!loc) return false;
+      const host = String(loc.hostname || '').toLowerCase();
+      if (host !== "www.bilibili.com" && host !== "bilibili.com") return false;
+      const p = String(loc.pathname || '/');
+      return p === "/" || p === "" || p === "/index.html";
+    }
+
+    /** 接口返回的单条推荐数据是否为推广/广告。 */
+    function isPromotedFeedItem(it, opts) {
+      if (!it || typeof it !== 'object') return false;
+      const includeCreative = !opts || opts.includeCreative !== false;
+
+      if (typeof it.goto === "string" && /^(ad|cm|sub_ad|ad_av|promo)$/i.test(it.goto)) return true;
+
+      const biz = it.business_info;
+      if (biz && typeof biz === 'object') {
+        if (Object.prototype.hasOwnProperty.call(biz, 'ad_desc')) return true;
+        if (biz.is_ad === 1 || biz.ad_mark || biz.ad_extra) return true;
+        if (Object.keys(biz).length > 0) return true;
+      }
+
+      const adInfo = it.ad_info;
+      if (adInfo && typeof adInfo === 'object' && Object.keys(adInfo).length > 0) return true;
+
+      if (includeCreative && typeof it.rcmd_reason === 'string') {
+        const r = it.rcmd_reason.trim();
+        if (CREATIVE_BADGES.indexOf(r) !== -1) return true;
+      }
+
+      if (!it.bvid && typeof it.uri === 'string' && /^https?:\/\//i.test(it.uri) && (!isOfficialBiliLink(it.uri) || isAdLandingHost(it.uri))) {
+        return true;
+      }
+      return false;
+    }
+
+    /** 过滤推荐接口 JSON：浅拷贝返回新对象，不改动原响应数据。 */
+    function filterFeedResponseJson(json, opts) {
+      if (!json || json.code !== 0 || !json.data || !Array.isArray(json.data.item)) {
+        return { data: json, removed: 0, total: 0 };
+      }
+      const list = json.data.item;
+      const kept = [];
+      let removed = 0;
+      for (const it of list) {
+        if (isPromotedFeedItem(it, opts)) removed++;
+        else kept.push(it);
+      }
+      if (removed === 0) return { data: json, removed: 0, total: list.length };
+      return {
+        data: Object.assign({}, json, { data: Object.assign({}, json.data, { item: kept }) }),
+        removed,
+        total: list.length,
+      };
+    }
+
+    function badgeNorm(text) {
+      return String(text || '').replace(/[\s·・•|:：\-—_]/g, '');
+    }
+
+    /**
+     * 识别一个 DOM 卡片是否推广视频；返回原因字符串（推广）或 null（普通内容）。
+     * 严格防误伤：不读取标题文本；标签文本只在无子元素的叶子节点上精确匹配；忽略「不感兴趣」菜单内部文本。
+     */
+    function findPromotedReasonInCard(card, opts) {
+      if (!card || typeof card.querySelectorAll !== 'function') return null;
+      const includeCreative = !opts || opts.includeCreative !== false;
+
+      if (typeof card.querySelector === 'function' && card.querySelector(AD_MARKER_SELECTOR)) {
+        return 'ad-marker';
+      }
+
+      // 卡片自身或子元素携带外部商业跳转地址
+      const selfTarget = typeof card.getAttribute === 'function' ? card.getAttribute('data-target-url') : null;
+      if (selfTarget && /^https?:\/\//i.test(selfTarget) && !isOfficialBiliLink(selfTarget)) return 'external-target';
+
+      const links = card.querySelectorAll('a[href]') || [];
+      for (let i = 0; i < links.length; i++) {
+        const a = links[i];
+        const href = (typeof a.getAttribute === 'function' && a.getAttribute('href')) || '';
+        if (isAdLandingHost(href)) return 'cm-link';
+        if (/^https?:\/\//i.test(href) && !isOfficialBiliLink(href)) return 'external-link';
+        const dt = typeof a.getAttribute === 'function' ? a.getAttribute('data-target-url') : null;
+        if (dt && /^https?:\/\//i.test(dt) && (!isOfficialBiliLink(dt) || isAdLandingHost(dt))) return 'external-target';
+      }
+
+      const targets = card.querySelectorAll('[data-target-url]') || [];
+      for (let i = 0; i < targets.length; i++) {
+        const dt = typeof targets[i].getAttribute === 'function' ? targets[i].getAttribute('data-target-url') : null;
+        if (dt && /^https?:\/\//i.test(dt) && (!isOfficialBiliLink(dt) || isAdLandingHost(dt))) return 'external-target';
+      }
+
+      const textNodes = card.querySelectorAll('span, div') || [];
+      for (let i = 0; i < textNodes.length; i++) {
+        const el = textNodes[i];
+        if (!el) continue;
+        if (el.children && el.children.length > 0) continue; // 只看叶子节点，不读容器拼接文本
+        const cls = typeof el.className === 'string' ? el.className : '';
+        if (/title/i.test(cls)) continue;
+        if (typeof el.closest === 'function' && el.closest(NO_INTEREST_SELECTOR)) continue; // 跳过反馈菜单项
+        const raw = String(el.textContent || '').trim();
+        if (!raw || raw.length > 12) continue;
+        const norm = badgeNorm(raw);
+        if (HARD_AD_BADGES.indexOf(norm) !== -1) return 'badge:' + norm;
+        if (includeCreative && CREATIVE_BADGES.indexOf(norm) !== -1) return 'badge:' + norm;
+      }
+
+      return null;
+    }
+
+    function defaultOptions() {
+      return { apiFilter: true, includeCreative: true };
+    }
+
+    function normalizeOptions(raw) {
+      const def = defaultOptions();
+      return {
+        apiFilter: raw && typeof raw.apiFilter === 'boolean' ? raw.apiFilter : def.apiFilter,
+        includeCreative: raw && typeof raw.includeCreative === 'boolean' ? raw.includeCreative : def.includeCreative,
+      };
+    }
+
+    const PREHIDE_CSS = [
+      '.feed-card:has(.bili-video-card__info--ad), .bili-feed-card:has(.bili-video-card__info--ad), .bili-video-card:has(.bili-video-card__info--ad),',
+      '.feed-card:has(.ad-feedback-entry), .bili-feed-card:has(.ad-feedback-entry), .bili-video-card:has(.ad-feedback-entry),',
+      '.feed-card:has(a[href*="cm.bilibili.com"]), .bili-feed-card:has(a[href*="cm.bilibili.com"]) { display: none !important; }',
+    ].join('\n');
+
+    const MARKER_CSS = '[data-bili-tool-hidden="promoted"] { display: none !important; }';
+
+    function createBlockPromotedDefinition() {
+      return {
+        id: "block-promoted",
+        name: "首页推广屏蔽",
+        description: "屏蔽 B 站首页推荐流里的推广/广告视频（接口过滤 + 卡片隐藏自动补位，只在首页生效）",
+        defaultEnabled: true,
+        defaults: defaultOptions(),
+        normalize: normalizeOptions,
+        create(ctx) {
+          const env = ctx.env;
+          const win = env.window;
+          const doc = env.document;
+          const isFrame = win.self !== win.top;
+
+          const stats = { apiRequests: 0, apiRemoved: 0, hiddenTotal: 0, currentlyHidden: 0, lastReason: '', lastTitle: '' };
+          const hiddenMap = new Map();
+          let styleEl = null;
+          let observer = null;
+          let timerId = null;
+          let debounceId = null;
+          let origFetch = null;
+
+          function ensureStyle() {
+            if (isFrame || !doc || typeof doc.createElement !== 'function') return;
+            if (styleEl && styleEl.parentNode) return;
+            const parent = doc.head || doc.documentElement;
+            if (!parent || typeof parent.appendChild !== 'function') return;
+            styleEl = doc.createElement('style');
+            styleEl.id = STYLE_ID;
+            styleEl.type = 'text/css';
+            parent.appendChild(styleEl);
+          }
+
+          function syncStyle() {
+            if (isFrame) return;
+            ensureStyle();
+            if (!styleEl) return;
+            const pre = ctx.isEnabled() && isHomepageLocation(env.location) ? PREHIDE_CSS + '\n' : '';
+            styleEl.textContent = pre + MARKER_CSS;
+          }
+
+          function findSlot(el) {
+            if (el && typeof el.closest === 'function') {
+              return el.closest('.feed-card') || el.closest('.bili-feed-card') || el;
+            }
+            return el;
+          }
+
+          function applyHide(slot, reason, titleText) {
+            if (!slot || !slot.style) return false;
+            if (!hiddenMap.has(slot)) {
+              const prev = typeof slot.style.getPropertyValue === 'function' ? slot.style.getPropertyValue('display') : '';
+              hiddenMap.set(slot, prev || '');
+              stats.hiddenTotal++;
+            }
+            slot.style.setProperty('display', 'none', 'important');
+            if (typeof slot.setAttribute === 'function') slot.setAttribute(HIDDEN_ATTR, HIDDEN_VALUE);
+            stats.lastReason = reason || '';
+            if (titleText) stats.lastTitle = titleText;
+            return true;
+          }
+
+          function unhideAll() {
+            for (const entry of Array.from(hiddenMap.entries())) {
+              const node = entry[0];
+              const prev = entry[1];
+              if (!node) continue;
+              if (typeof node.removeAttribute === 'function') node.removeAttribute(HIDDEN_ATTR);
+              if (node.style) {
+                if (typeof node.style.removeProperty === 'function') node.style.removeProperty('display');
+                if (prev && typeof node.style.setProperty === 'function') node.style.setProperty('display', prev, '');
+              }
+            }
+            hiddenMap.clear();
+            stats.currentlyHidden = 0;
+          }
+
+          function scanDom() {
+            if (isFrame || !ctx.isEnabled() || !isHomepageLocation(env.location)) {
+              stats.currentlyHidden = hiddenMap.size;
+              return 0;
+            }
+            // 清理已被 Vue 移除的旧节点引用，避免泄漏
+            for (const node of Array.from(hiddenMap.keys())) {
+              if (!node || node.isConnected === false) hiddenMap.delete(node);
+            }
+            let added = 0;
+            if (!doc || typeof doc.querySelectorAll !== 'function') return 0;
+            const candidates = doc.querySelectorAll(CANDIDATE_SELECTOR) || [];
+            const seenSlots = new Set();
+            for (let i = 0; i < candidates.length; i++) {
+              const el = candidates[i];
+              if (!el) continue;
+              if (hiddenMap.has(el)) continue;
+              const slot = findSlot(el);
+              if (hiddenMap.has(slot) || seenSlots.has(slot)) continue;
+              const reason = findPromotedReasonInCard(el, ctx.getOptions());
+              if (reason) {
+                seenSlots.add(slot);
+                let titleText = '';
+                try {
+                  const t = typeof el.querySelector === 'function' ? el.querySelector('.bili-video-card__info--tit') : null;
+                  if (t && t.textContent) titleText = String(t.textContent).trim().slice(0, 40);
+                } catch (e) { /* 忽略 */ }
+                if (applyHide(slot, reason, titleText)) added++;
+              }
+            }
+            stats.currentlyHidden = hiddenMap.size;
+            return added;
+          }
+
+          function installFetchHook() {
+            if (isFrame || origFetch || typeof win.fetch !== 'function') return;
+            origFetch = win.fetch;
+            const self = this;
+            win.fetch = function (input, init) {
+              let url = '';
+              if (typeof input === 'string') url = input;
+              else if (input && typeof input.url === 'string') url = input.url;
+              else if (input) { try { url = String(input); } catch (e) { url = ''; } }
+
+              return origFetch.apply(this, arguments).then(function (resp) {
+                const shouldFilter = ctx.isEnabled() && ctx.getOptions().apiFilter && isRcmdApiUrl(url);
+                if (!shouldFilter || !resp || resp.ok === false || typeof resp.clone !== 'function') return resp;
+                stats.apiRequests++;
+                return resp.clone().json().then(function (json) {
+                  const filtered = filterFeedResponseJson(json, ctx.getOptions());
+                  if (filtered.removed > 0) {
+                    stats.apiRemoved += filtered.removed;
+                    ctx.notify();
+                  }
+                  if (filtered.removed === 0) return resp;
+
+                  const H = win.Headers;
+                  const headers = typeof H === 'function' ? new H() : null;
+                  if (headers && resp.headers && typeof resp.headers.forEach === 'function') {
+                    resp.headers.forEach(function (val, key) {
+                      const k = String(key).toLowerCase();
+                      if (k === 'content-length' || k === 'content-encoding' || k === 'transfer-encoding' || k === 'connection') return;
+                      try { headers.set(key, val); } catch (e) { /* 忽略 */ }
+                    });
+                  }
+                  if (headers) {
+                    try { headers.set('content-type', 'application/json; charset=utf-8'); } catch (e) { /* 忽略 */ }
+                  }
+                  const R = win.Response || (typeof Response !== 'undefined' ? Response : null);
+                  if (!R) return resp;
+                  return new R(JSON.stringify(filtered.data), { status: resp.status || 200, statusText: resp.statusText || 'OK', headers });
+                }).catch(function () {
+                  return resp; // 解析失败时原 resp 流未被消费，原样交还页面
+                });
+              });
+            };
+          }
+
+          function scheduleScan() {
+            if (debounceId !== null) return;
+            const setT = env.setTimeout || win.setTimeout || (typeof setTimeout === 'function' ? setTimeout : null);
+            if (!setT) { scanDom(); return; }
+            debounceId = setT(function () {
+              debounceId = null;
+              if (ctx.isEnabled()) scanDom();
+            }, 120);
+          }
+
+          const instance = {
+            stats,
+            hiddenMap,
+            init() {
+              if (isFrame) return;
+              ensureStyle();
+              syncStyle();
+              installFetchHook();
+
+              const MO = win.MutationObserver || (env.MutationObserver);
+              if (typeof MO === 'function' && doc.documentElement) {
+                try {
+                  observer = new MO(function () { if (ctx.isEnabled()) scheduleScan(); });
+                  observer.observe(doc.documentElement, { childList: true, subtree: true });
+                } catch (e) { observer = null; }
+              }
+              const setI = env.setInterval || win.setInterval || (typeof setInterval === 'function' ? setInterval : null);
+              if (setI) {
+                timerId = setI(function () {
+                  if (ctx.isEnabled()) {
+                    if (isHomepageLocation(env.location)) scanDom();
+                  }
+                  syncStyle();
+                }, 1500);
+              }
+            },
+            sync() {
+              if (isFrame) return;
+              syncStyle();
+              if (ctx.isEnabled()) scanDom();
+              else unhideAll();
+            },
+            dispose() {
+              unhideAll();
+              if (observer && typeof observer.disconnect === 'function') observer.disconnect();
+              const clearI = env.clearInterval || win.clearInterval || (typeof clearInterval === 'function' ? clearInterval : null);
+              if (timerId !== null && clearI) clearI(timerId);
+              if (styleEl && styleEl.parentNode && typeof styleEl.parentNode.removeChild === 'function') styleEl.parentNode.removeChild(styleEl);
+              if (origFetch && win.fetch !== origFetch) win.fetch = origFetch;
+            },
+            scanNow() {
+              syncStyle();
+              return scanDom();
+            },
+            getPanelModel() {
+              const opts = ctx.getOptions();
+              const onHome = isHomepageLocation(env.location);
+              return {
+                statsText: (ctx.isEnabled() ? '' : '模块已停用 · ') + (onHome ? '' : '（当前非首页，回到首页自动生效）') + '本页隐藏 ' + stats.currentlyHidden + ' 个推广卡片 · 接口剔除 ' + stats.apiRemoved + ' 条',
+                toggles: [
+                  { key: 'apiFilter', label: '接口过滤', desc: '推荐接口返回时直接剔除推广数据（减少加载与闪烁）', value: opts.apiFilter === true },
+                  { key: 'includeCreative', label: '创作推广', desc: '同时屏蔽带“推广 / 创作推广”标签的 UP 主推广视频', value: opts.includeCreative === true },
+                ],
+                actions: [{ id: 'scan-now', label: '立即扫描一次' }],
+              };
+            },
+            runAction(actionId) {
+              if (actionId === 'scan-now') scanDom();
+            },
+            getStats() {
+              return { enabled: ctx.isEnabled(), apiRequests: stats.apiRequests, apiRemoved: stats.apiRemoved, hiddenTotal: stats.hiddenTotal, currentlyHidden: stats.currentlyHidden, lastReason: stats.lastReason, lastTitle: stats.lastTitle };
+            },
+          };
+          return instance;
+        },
+      };
+    }
+
+    Object.assign(__exports, {"HIDDEN_ATTR": HIDDEN_ATTR, "HIDDEN_VALUE": HIDDEN_VALUE, "STYLE_ID": STYLE_ID, "isAdLandingHost": isAdLandingHost, "isOfficialBiliLink": isOfficialBiliLink, "isRcmdApiUrl": isRcmdApiUrl, "isHomepageLocation": isHomepageLocation, "isPromotedFeedItem": isPromotedFeedItem, "filterFeedResponseJson": filterFeedResponseJson, "findPromotedReasonInCard": findPromotedReasonInCard, "createBlockPromotedDefinition": createBlockPromotedDefinition});
+  });
+
+  __define("src/ui/panel.js", function (__exports, __require) {
+    /**
+     * 「B站小工具」统一 Shadow DOM 设置面板。
+     * 全部用 createElement 构建并持有引用，刷新时原地更新值（不重建 DOM，不抢焦点）。
+     */
+
+    const PANEL_CSS = `
+    :host { all: initial; }
+    * { box-sizing: border-box; }
+    .entry {
+      padding: 6px 11px; border-radius: 999px; cursor: pointer; user-select: none;
+      background: rgba(0, 174, 236, .92); color: #fff;
+      font: 12px/1.4 system-ui, 'Microsoft YaHei', 'PingFang SC', sans-serif;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, .2); opacity: .72;
+      display: flex; align-items: center; gap: 6px; transition: opacity .2s;
+    }
+    .entry:hover { opacity: 1; }
+    .entry b { font-weight: 600; }
+    .entry span { font-size: 11px; opacity: .9; }
+    .box {
+      --bg: #ffffff; --fg: #18191c; --sub: #61666d; --line: rgba(0,0,0,.12);
+      --soft: rgba(0,0,0,.04); --hover: rgba(0,0,0,.07); --accent: #00aeec;
+      width: 310px; font: 12px/1.55 system-ui, 'Microsoft YaHei', 'PingFang SC', sans-serif;
+      color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, .18); overflow: hidden; color-scheme: light;
+    }
+    .box.dark {
+      --bg: #1e2026; --fg: #e7e9ee; --sub: #9aa4b2; --line: rgba(255,255,255,.14);
+      --soft: rgba(255,255,255,.06); --hover: rgba(255,255,255,.12);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, .5); color-scheme: dark;
+    }
+    .hd { display: flex; align-items: center; gap: 6px; padding: 9px 11px; cursor: pointer; background: var(--soft); user-select: none; }
+    .fold { width: 10px; color: var(--sub); font-size: 10px; }
+    .title { flex: 1; font-weight: 700; font-size: 13px; }
+    .ver { color: var(--sub); font-size: 11px; }
+    .sum { color: var(--accent); font-weight: 600; }
+    .close { color: var(--sub); padding: 0 3px; cursor: pointer; font-size: 13px; }
+    .close:hover { color: #ff7a7a; }
+    .bd { padding: 6px 8px; max-height: 68vh; overflow-y: auto; }
+    .mod { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 7px; padding: 7px 8px; }
+    .mod.off { opacity: .72; }
+    .mod-hd { display: flex; align-items: flex-start; gap: 7px; cursor: pointer; }
+    .mod-hd input { margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
+    .mod-meta { flex: 1; }
+    .mod-name { font-weight: 600; font-size: 12px; }
+    .mod-desc { color: var(--sub); font-size: 11px; margin-top: 1px; line-height: 1.4; }
+    .opts { margin-top: 6px; padding-top: 4px; border-top: 1px dashed var(--line); }
+    .opt { display: grid; grid-template-columns: 15px 58px 1fr; gap: 0 6px; align-items: start; padding: 3px 2px; border-radius: 4px; cursor: pointer; }
+    .opt:hover { background: var(--hover); }
+    .opt input { margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
+    .opt .k { font-weight: 600; white-space: nowrap; }
+    .opt .d { color: var(--sub); font-size: 11px; line-height: 1.4; }
+    .acts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+    .btn { flex: 1; min-width: 72px; padding: 4px 6px; text-align: center; border-radius: 5px; cursor: pointer; background: var(--soft); user-select: none; font-size: 11px; }
+    .btn:hover { background: var(--hover); }
+    .stat { margin-top: 6px; color: var(--sub); font-size: 11px; line-height: 1.4; }
+    .ft { display: flex; gap: 6px; padding: 7px 9px 9px; border-top: 1px solid var(--line); }
+    `;
+
+    function createToolkitPanel(deps) {
+      const env = deps.env;
+      const registry = deps.registry;
+      const store = deps.store;
+      const doc = env.document;
+      const win = env.window;
+
+      let host = null;
+      let shadow = null;
+      let box = null;
+      let entryBtn = null;
+      let entryBadge = null;
+      let sumEl = null;
+      let bdEl = null;
+      let isOpen = false;
+      let collapsedBody = false;
+      let timer = null;
+
+      const moduleRefs = {};
+
+      function el(tag, className, text) {
+        const node = doc.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      function applyTheme() {
+        if (!box) return;
+        const dark = !!(win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches);
+        box.classList.toggle('dark', dark);
+      }
+
+      function isShowEntry() {
+        const ui = store.getUi();
+        return ui.showEntry !== false;
+      }
+
+      function applyVisibility() {
+        if (!box || !entryBtn) return;
+        box.style.display = isOpen ? '' : 'none';
+        entryBtn.style.display = !isOpen && isShowEntry() ? 'flex' : 'none';
+        bdEl.style.display = collapsedBody ? 'none' : '';
+      }
+
+      function refresh() {
+        if (!box) return;
+        const items = registry.list();
+        const onCount = items.filter(function (it) { return it.enabled; }).length;
+        sumEl.textContent = onCount + '/' + items.length;
+        entryBadge.textContent = onCount + '/' + items.length;
+        box.classList.toggle('collapsed', collapsedBody);
+
+        for (const item of items) {
+          const ref = moduleRefs[item.id];
+          if (!ref) continue;
+          ref.cb.checked = item.enabled;
+          ref.modBox.classList.toggle('off', !item.enabled);
+          ref.optWrap.style.display = item.enabled && item.panel.toggles.length > 0 ? '' : 'none';
+          ref.statsEl.textContent = item.panel.statsText || '';
+          ref.statsEl.style.display = item.panel.statsText ? '' : 'none';
+          for (const t of item.panel.toggles) {
+            const tcb = ref.optInputs[t.key];
+            if (tcb) tcb.checked = t.value === true;
+          }
+        }
+        applyVisibility();
+      }
+
+      function buildModuleBlock(item) {
+        const modBox = el('div', 'mod');
+        const hd = el('label', 'mod-hd');
+        const cb = el('input');
+        cb.type = 'checkbox';
+        cb.checked = item.enabled;
+        cb.addEventListener('change', function () { registry.setEnabled(item.id, cb.checked); refresh(); });
+
+        const meta = el('div', 'mod-meta');
+        meta.appendChild(el('div', 'mod-name', item.name));
+        meta.appendChild(el('div', 'mod-desc', item.description));
+        hd.appendChild(cb);
+        hd.appendChild(meta);
+        modBox.appendChild(hd);
+
+        const optWrap = el('div', 'opts');
+        const optInputs = {};
+        item.panel.toggles.forEach(function (t) {
+          const lab = el('label', 'opt');
+          const icb = el('input');
+          icb.type = 'checkbox';
+          icb.checked = t.value === true;
+          icb.addEventListener('change', function () { registry.setOption(item.id, t.key, icb.checked); refresh(); });
+          lab.appendChild(icb);
+          lab.appendChild(el('span', 'k', t.label));
+          lab.appendChild(el('span', 'd', t.desc));
+          optWrap.appendChild(lab);
+          optInputs[t.key] = icb;
+        });
+
+        if (item.panel.actions && item.panel.actions.length) {
+          const acts = el('div', 'acts');
+          item.panel.actions.forEach(function (a) {
+            const btn = el('div', 'btn', a.label);
+            btn.addEventListener('click', function (e) {
+              if (e && e.stopPropagation) e.stopPropagation();
+              registry.runAction(item.id, a.id);
+              refresh();
+            });
+            acts.appendChild(btn);
+          });
+          optWrap.appendChild(acts);
+        }
+        modBox.appendChild(optWrap);
+
+        const statsEl = el('div', 'stat', item.panel.statsText || '');
+        modBox.appendChild(statsEl);
+
+        moduleRefs[item.id] = { modBox, cb, optWrap, optInputs, statsEl };
+        return modBox;
+      }
+
+      function build() {
+        if (host || win.self !== win.top) return;
+        const parent = doc.body || doc.documentElement;
+        if (!parent) return;
+
+        host = el('div');
+        host.id = 'bili-toolkit-root';
+        host.setAttribute('data-bili-toolkit-ui', '2.0.0');
+        host.style.cssText = 'position:fixed;top:110px;right:14px;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;width:auto;height:auto;';
+
+        shadow = host.attachShadow({ mode: 'open' });
+        const style = doc.createElement('style');
+        style.textContent = PANEL_CSS;
+        shadow.appendChild(style);
+
+        // 悬浮入口小胶囊
+        entryBtn = el('div', 'entry');
+        entryBtn.title = '打开 B站小工具 设置面板';
+        entryBtn.appendChild(el('b', '', 'B站小工具'));
+        entryBadge = el('span', '', '2/2');
+        entryBtn.appendChild(entryBadge);
+        entryBtn.addEventListener('click', function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          isOpen = true;
+          refresh();
+        });
+        shadow.appendChild(entryBtn);
+
+        // 设置面板主体
+        box = el('div', 'box');
+        const hd = el('div', 'hd');
+        const fold = el('span', 'fold', '▾');
+        const title = el('span', 'title', 'B站小工具');
+        const ver = el('span', 'ver', 'v2.0.0');
+        sumEl = el('span', 'sum', '');
+        const closeBtn = el('span', 'close', '✕');
+        closeBtn.title = '收起面板（右侧悬浮小胶囊可随时唤出）';
+
+        hd.appendChild(fold);
+        hd.appendChild(title);
+        hd.appendChild(ver);
+        hd.appendChild(sumEl);
+        hd.appendChild(closeBtn);
+        box.appendChild(hd);
+
+        hd.addEventListener('click', function (e) {
+          if (e) {
+            // 仅点标题栏空白/标题时折叠，点关闭按钮除外
+            if (e.target === closeBtn) return;
+          }
+          collapsedBody = !collapsedBody;
+          fold.textContent = collapsedBody ? '▸' : '▾';
+          applyVisibility();
+        });
+        closeBtn.addEventListener('click', function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          isOpen = false;
+          applyVisibility();
+        });
+
+        bdEl = el('div', 'bd');
+        registry.list().forEach(function (item) { bdEl.appendChild(buildModuleBlock(item)); });
+        box.appendChild(bdEl);
+
+        const ft = el('div', 'ft');
+        const resetBtn = el('div', 'btn', '恢复默认配置');
+        resetBtn.addEventListener('click', function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          registry.resetAll();
+          refresh();
+        });
+        const hideBtn = el('div', 'btn', '隐藏悬浮入口');
+        hideBtn.title = '隐藏后可在控制台输入 __biliTools.panel() 或 B站小工具.panel() 重新打开';
+        hideBtn.addEventListener('click', function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          store.saveUi({ showEntry: false });
+          isOpen = false;
+          applyVisibility();
+        });
+        ft.appendChild(resetBtn);
+        ft.appendChild(hideBtn);
+        box.appendChild(ft);
+
+        shadow.appendChild(box);
+        applyTheme();
+        parent.appendChild(host);
+        refresh();
+      }
+
+      return {
+        init() {
+          build();
+          registry.onChange(function () { refresh(); });
+          if (win.matchMedia) {
+            const mq = win.matchMedia('(prefers-color-scheme: dark)');
+            if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', applyTheme);
+          }
+          const setI = env.setInterval || win.setInterval;
+          if (typeof setI === 'function') {
+            timer = setI(function () { refresh(); }, 1500);
+          }
+        },
+        open() {
+          if (!host) build();
+          if (!host) return null;
+          // 若之前点过「隐藏悬浮入口」，手动打开面板时恢复入口可见，方便以后使用
+          if (!isShowEntry()) store.saveUi({ showEntry: true });
+          isOpen = true;
+          collapsedBody = false;
+          refresh();
+          return host;
+        },
+        close() { isOpen = false; applyVisibility(); },
+        refresh,
+        get host() { return host; },
+        get isOpen() { return isOpen; },
+      };
+    }
+
+    Object.assign(__exports, {"createToolkitPanel": createToolkitPanel});
+  });
+
+  __define("src/main.js", function (__exports, __require) {
+    const { createStore } = __require("src/core/store.js");
+    const { createModuleRegistry } = __require("src/core/registry.js");
+    const { createShortcutBlockerDefinition } = __require("src/modules/shortcut-blocker.js");
+    const { createBlockPromotedDefinition, isHomepageLocation } = __require("src/modules/block-promoted.js");
+    const { createToolkitPanel } = __require("src/ui/panel.js");
+
+    const TOOLKIT_VERSION = "2.0.0";
+
+    /**
+     * 组装 B站小工具：core store/registry + 各功能模块 + 设置面板 + 控制台 API。
+     * env 可注入（便于测试）；浏览器内由文件底部自动构造。
+     */
+    function bootToolkit(env) {
+      const win = env.window;
+      const doc = env.document;
+      const isFrame = win.self !== win.top;
+
+      const store = createStore(env.localStorage);
+      const registry = createModuleRegistry(env, store);
+
+      registry.register(createShortcutBlockerDefinition());
+      registry.register(createBlockPromotedDefinition());
+      registry.startAll();
+
+      const panel = isFrame ? null : createToolkitPanel({ env, registry, store });
+      if (panel) panel.init();
+
+      function markRoot() {
+        try {
+          const root = doc.documentElement;
+          if (!root) return;
+          const mods = registry.list().map(function (m) { return m.id + ':' + (m.enabled ? '1' : '0'); }).join(',');
+          root.setAttribute('data-bili-toolkit', TOOLKIT_VERSION);
+          root.setAttribute('data-bili-toolkit-modules', mods);
+        } catch (e) { /* 忽略 */ }
+      }
+      registry.onChange(function () { markRoot(); });
+      markRoot();
+
+      const shortcut = registry.getInstance('shortcut-blocker');
+      const promoted = registry.getInstance('block-promoted');
+
+      const api = {
+        name: 'B站小工具',
+        version: TOOLKIT_VERSION,
+        modules: function () { return registry.list(); },
+        enable: function (id) { return registry.setEnabled(id, true); },
+        disable: function (id) { return registry.setEnabled(id, false); },
+        toggle: function (id) {
+          const entry = registry.getEntry(id);
+          if (!entry) return false;
+          return registry.setEnabled(id, !entry.enabled);
+        },
+        setOption: function (id, key, val) { return registry.setOption(id, key, val); },
+        runAction: function (id, actionId) { return registry.runAction(id, actionId); },
+        panel: function () { return panel ? panel.open() : null; },
+        closePanel: function () { if (panel) panel.close(); },
+        reset: function () { registry.resetAll(); },
+        isHomepage: function () { return isHomepageLocation(env.location); },
+        promoted: {
+          stats: function () { return promoted.getStats(); },
+          scan: function () { return promoted.scanNow(); },
+          unhideAll: function () { registry.setEnabled('block-promoted', false); },
+        },
+        keys: {
+          get state() { return shortcut.state; },
+          stats: shortcut.stats,
+          diag: function () { return shortcut.diag(); },
+          probe: function (key) { return shortcut.probe(key); },
+          set: function (group, on) { return shortcut.setGroup(group, on); },
+          reset: function () { return shortcut.reset(); },
+        },
+      };
+
+      // 兼容旧版控制台习惯：没有检测到旧脚本运行时，把 __qwerg 桥接到新快捷键模块
+      const oldQwerg = win.__qwerg;
+      if (!oldQwerg) {
+        const legacy = {
+          get version() { return TOOLKIT_VERSION; },
+          inFrame: isFrame,
+          get state() { return shortcut.state; },
+          get stats() { return shortcut.stats; },
+          panel: api.panel,
+          toast: function () { console.log('[B站小工具] 快捷键拦截已就绪，详情运行 __qwerg.diag()'); },
+          reset: api.keys.reset,
+          diag: api.keys.diag,
+          probe: api.keys.probe,
+          set: api.keys.set,
+        };
+        win.__qwerg = legacy;
+      } else {
+        console.warn('[B站小工具] 检测到旧版脚本「B站快捷键禁用」也在页面运行（window.__qwerg），建议在篡改猴中停用旧脚本，避免重复拦截。');
+      }
+
+      win.__biliTools = api;
+      win['B站小工具'] = api;
+      console.log('[B站小工具] v' + TOOLKIT_VERSION + ' 已就绪' + (isFrame ? '（iframe：仅启用快捷键模块）' : '（快捷键防误触、首页推广屏蔽）') + '；点击右侧「B站小工具」小胶囊或控制台输入 __biliTools.panel() 打开设置');
+      return { api, registry, store, panel, shortcut, promoted };
+    }
+
+    if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__biliToolkitBooted) {
+      window.__biliToolkitBooted = true;
+      const autoEnv = {
+        window,
+        document,
+        localStorage: (function () { try { return window.localStorage; } catch (e) { return null; } })(),
+        location: window.location,
+        nativeAdd: EventTarget.prototype.addEventListener,
+        setTimeout: window.setTimeout ? window.setTimeout.bind(window) : null,
+        setInterval: window.setInterval ? window.setInterval.bind(window) : null,
+        clearInterval: window.clearInterval ? window.clearInterval.bind(window) : null,
+        MutationObserver: window.MutationObserver,
+      };
+      bootToolkit(autoEnv);
+    }
+
+    Object.assign(__exports, {"TOOLKIT_VERSION": TOOLKIT_VERSION, "bootToolkit": bootToolkit});
+  });
+
+  __require("src/main.js");
+})();

@@ -1,0 +1,12 @@
+{
+  "name": "bili-toolkit",
+  "version": "2.0.0",
+  "description": "B站小工具 — 模块化油猴工具箱：快捷键防误触 + 首页推广视频屏蔽",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "license": "MIT"
+}
