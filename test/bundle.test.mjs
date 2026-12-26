@@ -41,7 +41,7 @@ test("打包后的 .user.js 在模拟浏览器沙箱中端到端启动并工作"
   const api = env.window.__biliTools;
   assert.ok(api, '__biliTools API exposed');
   assert.equal(env.window['B站小工具'], api, '中文全局名也可用');
-  assert.equal(api.version, '2.0.0');
+  assert.equal(api.version, '2.1.0');
   assert.equal(env.window.__biliToolkitBooted, true);
   const mods = api.modules();
   assert.equal(mods.length, 2);
@@ -68,6 +68,6 @@ test("打包后的 .user.js 在模拟浏览器沙箱中端到端启动并工作"
   // 兼容旧控制台入口
   assert.ok(env.window.__qwerg);
   assert.equal(env.window.__qwerg.probe('r').归类, 'letters');
-  assert.equal(env.document.documentElement.getAttribute('data-bili-toolkit'), '2.0.0');
+  assert.equal(env.document.documentElement.getAttribute('data-bili-toolkit'), '2.1.0');
   assert.ok(logs.some(l => l.includes('B站小工具')));
 });

@@ -2,7 +2,7 @@
 // @name         B站小工具
 // @name:en      Bilibili Toolkit
 // @namespace    https://github.com/dtsummery/bili-toolkit
-// @version      2.0.0
+// @version      2.1.0
 // @description  B站实用小工具集合：播放器快捷键防误触（保留方向键与 Esc，6 类按键自由开关，双层拦截防误触三连）与 B 站首页推广视频屏蔽（接口过滤 + 卡片隐藏自动补位）。模块化独立开关，内置统一设置面板。
 // @description:en Bilibili toolkit: player shortcut blocker (preserves arrow keys & Esc) and homepage promoted-video blocker. Modular toggles with a unified settings panel.
 // @author       dtsummery
@@ -252,7 +252,7 @@
      * 放行：方向键、Esc、Tab、F1-F12、修饰键、Ctrl/Alt/Meta 组合键、输入法组合中、输入框/可编辑区。
      */
 
-    const SHORTCUT_VERSION_COMPAT = "2.0.0";
+    const SHORTCUT_VERSION_COMPAT = "2.1.0";
 
     const SHORTCUT_GROUPS = [
       { id: "letters", label: "字母", desc: "Q 点赞 · W 投币 · E 收藏 · R 三连 · G 关注 · F 全屏 · M 静音 · D 弹幕" },
@@ -953,23 +953,54 @@
 
   __define("src/ui/panel.js", function (__exports, __require) {
     /**
-     * 「B站小工具」统一 Shadow DOM 设置面板。
+     * 「B站小工具」统一 Shadow DOM 设置面板（支持拖拽移动并记住右上角偏移位置）。
      * 全部用 createElement 构建并持有引用，刷新时原地更新值（不重建 DOM，不抢焦点）。
+     * 位置存储在 ui.position = { right, top }（距视口右侧/顶部的像素距离），刷新及跨页面保持。
      */
+
+    const DEFAULT_POSITION = { right: 14, top: 110 };
+    const DRAG_THRESHOLD_PX = 4;
+
+    /** 把右上角偏移位置夹在可视区域内（保证不被拖出屏幕）。 */
+    function clampFloatingPos(p, viewport, size) {
+      const vw = (viewport && Number.isFinite(viewport.width) && viewport.width > 0) ? viewport.width : 1280;
+      const vh = (viewport && Number.isFinite(viewport.height) && viewport.height > 0) ? viewport.height : 800;
+      const w = (size && Number.isFinite(size.width) && size.width > 0) ? size.width : 120;
+      const h = (size && Number.isFinite(size.height) && size.height > 0) ? size.height : 32;
+      const maxRight = Math.max(4, vw - w - 4);
+      const maxTop = Math.max(4, vh - h - 4);
+      const rawR = p && Number.isFinite(p.right) ? p.right : DEFAULT_POSITION.right;
+      const rawT = p && Number.isFinite(p.top) ? p.top : DEFAULT_POSITION.top;
+      return {
+        right: Math.round(Math.min(maxRight, Math.max(4, rawR))),
+        top: Math.round(Math.min(maxTop, Math.max(4, rawT))),
+      };
+    }
+
+    function normalizePosition(raw) {
+      if (!raw || typeof raw !== 'object') return { right: DEFAULT_POSITION.right, top: DEFAULT_POSITION.top };
+      const r = Number(raw.right);
+      const t = Number(raw.top);
+      return {
+        right: Number.isFinite(r) ? r : DEFAULT_POSITION.right,
+        top: Number.isFinite(t) ? t : DEFAULT_POSITION.top,
+      };
+    }
 
     const PANEL_CSS = `
     :host { all: initial; }
     * { box-sizing: border-box; }
     .entry {
-      padding: 6px 11px; border-radius: 999px; cursor: pointer; user-select: none;
+      padding: 6px 11px; border-radius: 999px; cursor: grab; user-select: none; touch-action: none;
       background: rgba(0, 174, 236, .92); color: #fff;
       font: 12px/1.4 system-ui, 'Microsoft YaHei', 'PingFang SC', sans-serif;
       box-shadow: 0 4px 14px rgba(0, 0, 0, .2); opacity: .72;
       display: flex; align-items: center; gap: 6px; transition: opacity .2s;
     }
     .entry:hover { opacity: 1; }
-    .entry b { font-weight: 600; }
-    .entry span { font-size: 11px; opacity: .9; }
+    .entry b { font-weight: 600; pointer-events: none; }
+    .entry span { font-size: 11px; opacity: .9; pointer-events: none; }
+    .entry.dragging { cursor: grabbing; opacity: 1; transition: none; }
     .box {
       --bg: #ffffff; --fg: #18191c; --sub: #61666d; --line: rgba(0,0,0,.12);
       --soft: rgba(0,0,0,.04); --hover: rgba(0,0,0,.07); --accent: #00aeec;
@@ -982,11 +1013,12 @@
       --soft: rgba(255,255,255,.06); --hover: rgba(255,255,255,.12);
       box-shadow: 0 10px 28px rgba(0, 0, 0, .5); color-scheme: dark;
     }
-    .hd { display: flex; align-items: center; gap: 6px; padding: 9px 11px; cursor: pointer; background: var(--soft); user-select: none; }
+    .hd { display: flex; align-items: center; gap: 6px; padding: 9px 11px; cursor: move; background: var(--soft); user-select: none; touch-action: none; }
+    .hd.dragging { cursor: grabbing; }
     .fold { width: 10px; color: var(--sub); font-size: 10px; }
-    .title { flex: 1; font-weight: 700; font-size: 13px; }
-    .ver { color: var(--sub); font-size: 11px; }
-    .sum { color: var(--accent); font-weight: 600; }
+    .title { flex: 1; font-weight: 700; font-size: 13px; pointer-events: none; }
+    .ver { color: var(--sub); font-size: 11px; pointer-events: none; }
+    .sum { color: var(--accent); font-weight: 600; pointer-events: none; }
     .close { color: var(--sub); padding: 0 3px; cursor: pointer; font-size: 13px; }
     .close:hover { color: #ff7a7a; }
     .bd { padding: 6px 8px; max-height: 68vh; overflow-y: auto; }
@@ -1024,9 +1056,16 @@
       let entryBadge = null;
       let sumEl = null;
       let bdEl = null;
+      let foldEl = null;
+      let closeBtn = null;
+      let hdEl = null;
       let isOpen = false;
       let collapsedBody = false;
       let timer = null;
+
+      let pos = { right: DEFAULT_POSITION.right, top: DEFAULT_POSITION.top };
+      let suppressNextClick = false;
+      let dragState = null;
 
       const moduleRefs = {};
 
@@ -1035,6 +1074,120 @@
         if (className) node.className = className;
         if (text !== undefined && text !== null) node.textContent = String(text);
         return node;
+      }
+
+      function viewportSize() {
+        return {
+          width: win.innerWidth || 1280,
+          height: win.innerHeight || 800,
+        };
+      }
+
+      function currentBoxSize() {
+        const w = host && typeof host.offsetWidth === 'number' && host.offsetWidth > 0 ? host.offsetWidth : (isOpen ? 310 : 120);
+        const h = host && typeof host.offsetHeight === 'number' && host.offsetHeight > 0 ? host.offsetHeight : (isOpen ? 440 : 32);
+        return { width: w, height: h };
+      }
+
+      /** 把逻辑位置 pos 夹取后应用到 CSS（不改动逻辑 pos，避免瞬时小视口污染记忆位置）。 */
+      function applyPosition(saveLogicalPos) {
+        if (!host) return;
+        const c = clampFloatingPos(pos, viewportSize(), currentBoxSize());
+        host.style.setProperty('position', 'fixed');
+        host.style.setProperty('left', 'auto');
+        host.style.setProperty('right', c.right + 'px');
+        host.style.setProperty('top', c.top + 'px');
+        if (saveLogicalPos) store.saveUi({ position: { right: pos.right, top: pos.top } });
+      }
+
+      function onResize() {
+        if (!host) return;
+        applyPosition(false);
+      }
+
+      function stopDragListeners() {
+        if (typeof win.removeEventListener !== 'function') return;
+        win.removeEventListener('pointermove', onPointerMove);
+        win.removeEventListener('pointerup', onPointerUp);
+        win.removeEventListener('pointercancel', onPointerCancel);
+        win.removeEventListener('blur', onPointerCancel);
+      }
+
+      function onPointerMove(e) {
+        if (!dragState) return;
+        const dx = (e.clientX || 0) - dragState.startX;
+        const dy = (e.clientY || 0) - dragState.startY;
+        if (!dragState.moved && Math.abs(dx) < DRAG_THRESHOLD_PX && Math.abs(dy) < DRAG_THRESHOLD_PX) return;
+        dragState.moved = true;
+        // 鼠标向右移动 dx，距视口右边的距离 right 就减少 dx
+        pos = {
+          right: dragState.startRight - dx,
+          top: dragState.startTop + dy,
+        };
+        applyPosition(false);
+      }
+
+      function finishDrag(cancelled) {
+        if (!dragState) return;
+        const moved = dragState.moved;
+        const sourceEl = dragState.el;
+        dragState = null;
+        stopDragListeners();
+        if (entryBtn && typeof entryBtn.classList !== 'undefined') entryBtn.classList.remove('dragging');
+        if (hdEl && typeof hdEl.classList !== 'undefined') hdEl.classList.remove('dragging');
+        if (moved) {
+          suppressNextClick = true;
+          if (!cancelled) {
+            const vp = viewportSize();
+            if (vp.width >= 320 && vp.height >= 240) {
+              pos = clampFloatingPos(pos, vp, currentBoxSize());
+            }
+            applyPosition(true);
+          }
+        }
+        if (sourceEl) { /* noop */ }
+      }
+
+      function onPointerUp(e) {
+        finishDrag(false);
+      }
+
+      function onPointerCancel(e) {
+        finishDrag(true);
+      }
+
+      function startDrag(e, targetEl, isHeader) {
+        if (!host || dragState) return;
+        if (e && typeof e.button === 'number' && e.button !== 0) return;
+        if (isHeader && closeBtn && e && (e.target === closeBtn || (e.target && typeof e.target.closest === 'function' && e.target.closest('.close')))) return;
+        if (e && typeof e.preventDefault === 'function') {
+          try { e.preventDefault(); } catch (err) { /* 忽略 */ }
+        }
+        pos = clampFloatingPos(pos, viewportSize(), currentBoxSize());
+        dragState = {
+          startX: e.clientX || 0,
+          startY: e.clientY || 0,
+          startRight: pos.right,
+          startTop: pos.top,
+          moved: false,
+          el: targetEl,
+        };
+        if (entryBtn) entryBtn.classList.toggle('dragging', !isHeader);
+        if (hdEl) hdEl.classList.toggle('dragging', !!isHeader);
+        if (typeof win.addEventListener === 'function') {
+          win.addEventListener('pointermove', onPointerMove);
+          win.addEventListener('pointerup', onPointerUp);
+          win.addEventListener('pointercancel', onPointerCancel);
+          win.addEventListener('blur', onPointerCancel);
+        }
+      }
+
+      function consumeSuppressClick() {
+        if (suppressNextClick) {
+          suppressNextClick = false;
+          return true;
+        }
+        return false;
       }
 
       function applyTheme() {
@@ -1056,7 +1209,14 @@
       }
 
       function refresh() {
-        if (!box) return;
+        if (!box || !host) return;
+        if (host && doc.body && (host.isConnected === false || !host.parentNode)) {
+          doc.body.appendChild(host);
+        } else if (host && host.parentNode === doc.documentElement && doc.body) {
+          // 从 <html> 游离节点纠正挂回 <body>，防止被页面解析器/Vue 清理
+          doc.body.appendChild(host);
+        }
+        if (!host.parentNode) return;
         const items = registry.list();
         const onCount = items.filter(function (it) { return it.enabled; }).length;
         sumEl.textContent = onCount + '/' + items.length;
@@ -1138,23 +1298,27 @@
 
         host = el('div');
         host.id = 'bili-toolkit-root';
-        host.setAttribute('data-bili-toolkit-ui', '2.0.0');
-        host.style.cssText = 'position:fixed;top:110px;right:14px;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;width:auto;height:auto;';
+        host.setAttribute('data-bili-toolkit-ui', '2.1.0');
+        host.style.cssText = 'position:fixed;top:110px;right:14px;left:auto;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;width:auto;height:auto;';
 
         shadow = host.attachShadow({ mode: 'open' });
         const style = doc.createElement('style');
         style.textContent = PANEL_CSS;
         shadow.appendChild(style);
 
-        // 悬浮入口小胶囊
+        // 悬浮入口小胶囊（点击打开；按住拖动移动位置）
         entryBtn = el('div', 'entry');
-        entryBtn.title = '打开 B站小工具 设置面板';
+        entryBtn.title = '点击打开 B站小工具；按住可拖动位置';
         entryBtn.appendChild(el('b', '', 'B站小工具'));
         entryBadge = el('span', '', '2/2');
         entryBtn.appendChild(entryBadge);
+        entryBtn.addEventListener('pointerdown', function (e) { startDrag(e, entryBtn, false); });
         entryBtn.addEventListener('click', function (e) {
           if (e && e.stopPropagation) e.stopPropagation();
+          if (consumeSuppressClick()) return;
           isOpen = true;
+          applyVisibility();
+          applyPosition(false);
           refresh();
         });
         shadow.appendChild(entryBtn);
@@ -1162,13 +1326,17 @@
         // 设置面板主体
         box = el('div', 'box');
         const hd = el('div', 'hd');
+        hdEl = hd;
         const fold = el('span', 'fold', '▾');
+        foldEl = fold;
         const title = el('span', 'title', 'B站小工具');
-        const ver = el('span', 'ver', 'v2.0.0');
+        const ver = el('span', 'ver', 'v2.1.0');
         sumEl = el('span', 'sum', '');
-        const closeBtn = el('span', 'close', '✕');
-        closeBtn.title = '收起面板（右侧悬浮小胶囊可随时唤出）';
+        const cbClose = el('span', 'close', '✕');
+        closeBtn = cbClose;
+        closeBtn.title = '收起面板（小胶囊可随时唤出）';
 
+        hd.title = '按住标题栏可拖动位置；点击折叠/展开';
         hd.appendChild(fold);
         hd.appendChild(title);
         hd.appendChild(ver);
@@ -1176,19 +1344,21 @@
         hd.appendChild(closeBtn);
         box.appendChild(hd);
 
+        hd.addEventListener('pointerdown', function (e) { startDrag(e, hd, true); });
         hd.addEventListener('click', function (e) {
-          if (e) {
-            // 仅点标题栏空白/标题时折叠，点关闭按钮除外
-            if (e.target === closeBtn) return;
-          }
+          if (consumeSuppressClick()) return;
+          if (e && e.target === closeBtn) return;
           collapsedBody = !collapsedBody;
           fold.textContent = collapsedBody ? '▸' : '▾';
           applyVisibility();
+          applyPosition(false);
         });
         closeBtn.addEventListener('click', function (e) {
           if (e && e.stopPropagation) e.stopPropagation();
+          if (suppressNextClick) return;
           isOpen = false;
           applyVisibility();
+          applyPosition(false);
         });
 
         bdEl = el('div', 'bd');
@@ -1197,6 +1367,7 @@
 
         const ft = el('div', 'ft');
         const resetBtn = el('div', 'btn', '恢复默认配置');
+        resetBtn.title = '恢复两个模块默认开关与选项（位置保持不动）';
         resetBtn.addEventListener('click', function (e) {
           if (e && e.stopPropagation) e.stopPropagation();
           registry.resetAll();
@@ -1209,6 +1380,7 @@
           store.saveUi({ showEntry: false });
           isOpen = false;
           applyVisibility();
+          applyPosition(false);
         });
         ft.appendChild(resetBtn);
         ft.appendChild(hideBtn);
@@ -1216,41 +1388,81 @@
 
         shadow.appendChild(box);
         applyTheme();
+
+        const savedUi = store.getUi() || {};
+        pos = normalizePosition(savedUi.position);
         parent.appendChild(host);
+        applyPosition(false);
         refresh();
       }
 
       return {
         init() {
-          build();
+          let pollTimer = null;
+          let bodyListenerAttached = false;
+          const ensureBuilt = () => {
+            if (host && host.parentNode) return true;
+            if (!doc.body) return false;
+            if (!host) build();
+            if (host && !host.parentNode) doc.body.appendChild(host);
+            applyPosition(false);
+            refresh();
+            return !!(host && host.parentNode);
+          };
+
+          if (!ensureBuilt()) {
+            if (typeof doc.addEventListener === 'function' && !bodyListenerAttached) {
+              bodyListenerAttached = true;
+              const onReady = function () { ensureBuilt(); };
+              if (env.nativeAdd) env.nativeAdd.call(doc, 'DOMContentLoaded', onReady, { once: true });
+              else doc.addEventListener('DOMContentLoaded', onReady, { once: true });
+            }
+            const setT = env.setInterval || win.setInterval;
+            if (typeof setT === 'function') {
+              pollTimer = setT(function () {
+                if (ensureBuilt() && pollTimer !== null && env.clearInterval) { env.clearInterval(pollTimer); pollTimer = null; }
+              }, 150);
+            }
+          }
+
           registry.onChange(function () { refresh(); });
           if (win.matchMedia) {
             const mq = win.matchMedia('(prefers-color-scheme: dark)');
             if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', applyTheme);
           }
+          if (typeof win.addEventListener === 'function') {
+            win.addEventListener('resize', onResize);
+          }
           const setI = env.setInterval || win.setInterval;
           if (typeof setI === 'function') {
-            timer = setI(function () { refresh(); }, 1500);
+            timer = setI(function () { ensureBuilt(); refresh(); }, 1500);
           }
         },
         open() {
-          if (!host) build();
+          if (!host && doc.body) build();
+          if (host && doc.body && !host.parentNode) doc.body.appendChild(host);
           if (!host) return null;
-          // 若之前点过「隐藏悬浮入口」，手动打开面板时恢复入口可见，方便以后使用
           if (!isShowEntry()) store.saveUi({ showEntry: true });
           isOpen = true;
           collapsedBody = false;
+          if (foldEl) foldEl.textContent = '▾';
           refresh();
+          applyPosition(false);
           return host;
         },
-        close() { isOpen = false; applyVisibility(); },
+        close() {
+          isOpen = false;
+          applyVisibility();
+          applyPosition(false);
+        },
+        getPosition() { return { right: pos.right, top: pos.top }; },
         refresh,
         get host() { return host; },
         get isOpen() { return isOpen; },
       };
     }
 
-    Object.assign(__exports, {"createToolkitPanel": createToolkitPanel});
+    Object.assign(__exports, {"DEFAULT_POSITION": DEFAULT_POSITION, "DRAG_THRESHOLD_PX": DRAG_THRESHOLD_PX, "clampFloatingPos": clampFloatingPos, "normalizePosition": normalizePosition, "createToolkitPanel": createToolkitPanel});
   });
 
   __define("src/main.js", function (__exports, __require) {
@@ -1260,7 +1472,7 @@
     const { createBlockPromotedDefinition, isHomepageLocation } = __require("src/modules/block-promoted.js");
     const { createToolkitPanel } = __require("src/ui/panel.js");
 
-    const TOOLKIT_VERSION = "2.0.0";
+    const TOOLKIT_VERSION = "2.1.0";
 
     /**
      * 组装 B站小工具：core store/registry + 各功能模块 + 设置面板 + 控制台 API。

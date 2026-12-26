@@ -4,7 +4,7 @@ import { createShortcutBlockerDefinition } from "./modules/shortcut-blocker.js";
 import { createBlockPromotedDefinition, isHomepageLocation } from "./modules/block-promoted.js";
 import { createToolkitPanel } from "./ui/panel.js";
 
-export const TOOLKIT_VERSION = "2.0.0";
+export const TOOLKIT_VERSION = "2.1.0";
 
 /**
  * 组装 B站小工具：core store/registry + 各功能模块 + 设置面板 + 控制台 API。

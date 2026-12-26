@@ -53,7 +53,16 @@ class StyleMock {
     if (this.rawCssText) return this.rawCssText;
     return Object.keys(this.props).map(k => k + ': ' + this.props[k] + (this.priorities[k] ? ' !' + this.priorities[k] : '')).join('; ');
   }
-  set cssText(v) { this.props = {}; this.priorities = {}; this.rawCssText = String(v || ''); }
+  set cssText(v) {
+    this.props = {}; this.priorities = {}; this.rawCssText = String(v || '');
+    for (const part of this.rawCssText.split(';')) {
+      const idx = part.indexOf(':');
+      if (idx === -1) continue;
+      const k = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      if (k) this.props[k] = val;
+    }
+  }
 }
 
 class ClassListMock {
@@ -196,6 +205,8 @@ export function createMockEnv(options = {}) {
   const intervals = [];
   const timeouts = [];
   Object.assign(win, {
+    innerWidth: (options.viewport && options.viewport.width) || 1440,
+    innerHeight: (options.viewport && options.viewport.height) || 900,
     document: doc,
     localStorage: storage,
     location: Object.assign({ hostname: 'www.bilibili.com', pathname: '/', href: 'https://www.bilibili.com/' }, options.location || {}),
@@ -224,6 +235,17 @@ export function createMockEnv(options = {}) {
     timeouts,
     runIntervals() { intervals.filter(x => x.active).forEach(x => x.fn()); },
     flushTimeouts() { const list = timeouts.splice(0); list.forEach(fn => fn()); },
+    firePointer(target, type, props) {
+      const evt = Object.assign({ type, clientX: 0, clientY: 0, button: 0, target: target, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} }, props);
+      const listeners = target.listeners ? target.listeners.slice() : [];
+      for (const rec of listeners) { if (rec.type === type) rec.listener.call(target, evt); }
+      return evt;
+    },
+    clickEl(target) {
+      const evt = Object.assign({ type: 'click', button: 0, target: target, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} });
+      for (const rec of target.listeners.slice()) { if (rec.type === 'click') rec.listener.call(target, evt); }
+      return evt;
+    },
     /** 模拟浏览器按键传播：window capture -> document capture -> document bubble -> window bubble */
     fireKey(type, props) {
       const evt = createMockEvent(type, props);
