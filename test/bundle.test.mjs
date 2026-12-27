@@ -3,10 +3,14 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { build } from "../scripts/build.mjs";
 import { createMockEnv } from "./helpers.mjs";
+import { TOOLKIT_VERSION } from "../src/main.js";
+import fs from "node:fs";
 
 test("打包产物元信息与无残留 import/export", () => {
   const r = build();
   assert.ok(r.code.includes('// @name         B站小工具'));
+  const metaVer = (r.code.match(/\/\/ @version\s+(\S+)/) || [])[1];
+  assert.equal(metaVer, TOOLKIT_VERSION, 'metadata @version 与 TOOLKIT_VERSION 保持一致');
   assert.ok(r.code.includes('// @grant        none'));
   assert.ok(r.code.includes('// @run-at       document-start'));
   assert.ok(!r.code.includes('// @noframes'), '不能禁止 iframe 注入，否则播放器快捷键漏拦');
@@ -41,7 +45,7 @@ test("打包后的 .user.js 在模拟浏览器沙箱中端到端启动并工作"
   const api = env.window.__biliTools;
   assert.ok(api, '__biliTools API exposed');
   assert.equal(env.window['B站小工具'], api, '中文全局名也可用');
-  assert.equal(api.version, '2.1.0');
+  assert.equal(api.version, TOOLKIT_VERSION);
   assert.equal(env.window.__biliToolkitBooted, true);
   const mods = api.modules();
   assert.equal(mods.length, 2);
@@ -68,6 +72,6 @@ test("打包后的 .user.js 在模拟浏览器沙箱中端到端启动并工作"
   // 兼容旧控制台入口
   assert.ok(env.window.__qwerg);
   assert.equal(env.window.__qwerg.probe('r').归类, 'letters');
-  assert.equal(env.document.documentElement.getAttribute('data-bili-toolkit'), '2.1.0');
+  assert.equal(env.document.documentElement.getAttribute('data-bili-toolkit'), TOOLKIT_VERSION);
   assert.ok(logs.some(l => l.includes('B站小工具')));
 });

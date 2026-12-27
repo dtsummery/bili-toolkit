@@ -4,7 +4,7 @@
  * 放行：方向键、Esc、Tab、F1-F12、修饰键、Ctrl/Alt/Meta 组合键、输入法组合中、输入框/可编辑区。
  */
 
-export const SHORTCUT_VERSION_COMPAT = "2.1.0";
+export const SHORTCUT_VERSION_COMPAT = "2.2.0";
 
 export const SHORTCUT_GROUPS = [
   { id: "letters", label: "字母", desc: "Q 点赞 · W 投币 · E 收藏 · R 三连 · G 关注 · F 全屏 · M 静音 · D 弹幕" },

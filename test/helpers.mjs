@@ -12,6 +12,9 @@ export function matchesSimple(el, simple) {
   for (const t of tokens) {
     if (t.startsWith('.')) {
       if (!el.classList.contains(t.slice(1))) return false;
+    } else if (t.startsWith('#')) {
+      const id = t.slice(1);
+      if (el.id !== id && el.getAttribute('id') !== id) return false;
     } else if (t.startsWith('[')) {
       const inner = t.slice(1, -1);
       const eq = inner.indexOf('=');

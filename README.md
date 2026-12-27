@@ -1,6 +1,6 @@
 # B站小工具
 
-模块化 B 站油猴工具箱（Tampermonkey / 篡改猴脚本），版本 `2.1.0`。由原「B站快捷键禁用」重做而来：完整保留原快捷键防误触功能并独立为一个模块，同时新增「首页推广视频屏蔽」模块。
+模块化 B 站油猴工具箱（Tampermonkey / 篡改猴脚本），版本 `2.2.0`。由原「B站快捷键禁用」重做而来：完整保留原快捷键防误触功能并独立为一个模块，同时提供推广视频屏蔽模块（覆盖首页推荐流与视频详情页右侧）。
 
 - 脚本名称：**B站小工具**
 - 成品文件：`bili-toolkit.user.js`（单文件、零外部运行时依赖）
@@ -11,7 +11,7 @@
 | 模块 ID | 名称 | 默认状态 | 作用范围 | 功能简介 |
 |---|---|---|---|---|
 | `shortcut-blocker` | 快捷键防误触 | 开启 | 所有 `*.bilibili.com` 页面及播放器 iframe | 完整保留原 v1.5.0 功能：拦截播放器除方向键与 Esc 外的快捷键，防误触点赞投币三连关注，输入框内照常打字 |
-| `block-promoted` | 首页推广屏蔽 | 开启 | **仅 B 站首页**（`www.bilibili.com/` 或 `/index.html`） | 屏蔽首页推荐流里的推广/广告视频（接口过滤 + 卡片隐藏自动补位） |
+| `block-promoted` | 推广视频屏蔽 | 开启 | **B 站首页**（`/` 或 `/index.html`）+ **视频详情页右侧**（`/video/...`） | 屏蔽首页推荐流与详情页右侧的推广/广告视频、游戏推广卡、站外商业推广卡与运营推荐位（接口过滤 + 卡片隐藏自动补位） |
 
 两个模块可在设置面板里**独立开关**、互不影响。
 
@@ -39,29 +39,36 @@
 
 旧版 `localStorage["qwerg-disabled-v3"]` 里保存的 6 类开关会自动迁移到新配置，老用户的自定义习惯不会丢。
 
-### 模块 2：首页推广屏蔽
+### 模块 2：推广视频屏蔽（首页推荐流 + 视频详情页右侧）
 
 双保险两层同时工作（均可独立微调）：
 
 1. **接口层过滤（选项 `apiFilter`，默认开）**：
-   - 包装 `window.fetch`，拦截首页推荐接口响应（同时兼容 `/x/web-interface/index/top/feed/rcmd` 与 B 站现行 `/x/web-interface/wbi/index/top/feed/rcmd`）；
-   - 精准剔除推广条目（`goto` 为 `ad`/`cm` 等广告类型、`business_info` 非空含 `ad_desc` 等商业字段、外部非 B 站跳转地址、`创作推广` 标签数据）；
-   - 只读取 `resp.clone()`，某批没有推广时原样交还原响应；有推广时剔除后重建 JSON，并剔除 `content-length` / `content-encoding` 头防止长度或解压错乱。
+   - 包装 `window.fetch`，拦截首页推荐接口（兼容 `/x/web-interface/index/top/feed/rcmd` 与 `/x/web-interface/wbi/index/top/feed/rcmd`）和详情页相关推荐接口（`/x/web-interface/archive/related`，其 `data` 为数组格式，兼容解析）；
+   - 精准剔除推广条目（`goto` 或 `ai_rcmd.goto` 为 `ad`/`cm` 等广告类型、`is_ad` 为真、`business_info` 非空含 `ad_desc` 等商业字段、非空 `ad_info`、外部非 B 站跳转地址、`创作推广` 标签数据）；
+   - 只读取 `resp.clone()`，某批没有推广时**原样交还原 `Response` 实例**；有推广时剔除后重建 JSON，并剔除 `content-length` / `content-encoding` 头防止长度或解压错乱。
 2. **页面 DOM 层兜底**：
-   - 首屏 `document-start` 即注入原生 CSS `:has()` 预隐藏规则，减少可见闪烁；
-   - 通过 `MutationObserver` + 定时巡检持续扫描首页推荐格子（`.feed-card`），识别以下真实推广特征：广告专属元素（`.bili-video-card__info--ad`、`.ad-feedback-entry`、`.ad-report`）、`cm.bilibili.com` / `gaoneng.bilibili.com` 商业跳转、非 B 站外部推广链接、叶子标签节点上的精确「广告 / 推广 / 创作推广」文案；
-   - 隐藏的是外层 `.feed-card` 格子（`display: none !important`），网格自动补位、不留空白；**不使用 `remove()` 删除节点**，不破坏 Vue 虚拟 DOM；
-   - 停用模块时完整恢复所有被隐藏卡片的原始 inline `display` 并移除标记，同时关闭接口过滤。
+   - 首屏 `document-start` 即注入原生 CSS 预隐藏规则，减少可见闪烁；`MutationObserver` + 定时巡检 + `popstate` 监听持续跟随 B 站 SPA 无刷新切页（从首页点进视频或切换视频都会自动切换作用域并还原上一页隐藏卡片）；
+   - **首页推荐流**：隐藏外层 `.feed-card` 格子（网格自动补位不留空白），识别广告专属元素（`.bili-video-card__info--ad`、`.bili-video-card__info--creative-ad`、`.ad-feedback-entry`、`.ad-report`）、`cm.bilibili.com` / `gaoneng.bilibili.com` 商业跳转、外部推广链接、叶子节点精确「广告 / 推广 / 创作推广」文案；
+   - **视频详情页右侧（只扫 `.right-container`）**：
+     - 隐藏右侧顶部轮播广告（`#slide_ad` / `.slide-ad-exp`）、推荐列表底部横幅广告（`.right-bottom-banner` / `.ad-floor-exp`）；
+     - 隐藏推荐列表里强插的游戏推广卡（`.video-page-game-card-small`）与站外商业推广卡（`.video-page-special-card-small` 指向站外链接时；若链接指向 B 站站内专题页则保留）；
+     - 隐藏列表顶部强插的「运营推荐」视频卡（`.video-page-operator-card-small`，`spm_id_from=...playrecommendByOp`，独立子开关控制）；
+     - 普通相关推荐小卡（`.video-page-card-small`）只在带有明确广告标识（广告标签、`ad-report`、`cm.bilibili.com` 或外部商业链接）时才隐藏；
+   - **统一安全规则**：只用 `display: none !important` + 标记属性隐藏，**不使用 `remove()` 删除节点**，不破坏 Vue 渲染；停用模块、关闭子开关或切到非目标页面时，完整恢复原 inline `display` 并移除标记。
 
 **防误伤与边界**：
-- 不读取视频标题文本做匹配（标题里含「广告」「推广」字样的正常科普视频不会被误杀）；
-- 「不感兴趣」反馈菜单内部的选项文字不作为推广标签判定；
-- 只在首页生效，视频播放页、搜索页、动态页不受影响；
-- 作用对象是**首页推荐流里的推广视频**。首页顶部轮播大图、右下角浮动弹窗小广告不属于推荐流视频卡片，本模块默认不隐藏它们。
+- 不读取视频标题文本做匹配（标题里含「广告」「推广」字样的正常视频不会被误杀）；
+- 「不感兴趣」反馈菜单内部文字不作为推广标签；
+- 详情页显式排除 UP 主信息面板（`.up-panel-container`）、弹幕列表（`#danmukuBox` / `.danmaku-box`）和合集选集（`.video-pod`），普通算法推荐视频正常保留；
+- 只在首页与视频详情页（`/video/...`）做页面卡片隐藏，搜索页、动态页、番剧播放页不生效；
+- 首页顶部轮播大图、首页右下角浮动弹窗小广告不属于首页推荐流视频卡片，首页下默认不隐藏。
 
 子选项：
 - `接口过滤`（`apiFilter`）：默认开启；
-- `创作推广`（`includeCreative`）：默认开启，同时屏蔽带「推广 / 创作推广」标签的 UP 主推广视频；关闭后只拦截明确标「广告」及商业链接的推广。
+- `创作推广`（`includeCreative`）：默认开启，同时屏蔽带「推广 / 创作推广」标签的 UP 主推广视频；关闭后只拦截明确标「广告」及商业链接的推广，已隐藏的创作推广卡会立即恢复；
+- `详情页右侧推广`（`detailPage`）：默认开启，控制详情页右侧的游戏推广卡、站外商业推广卡、带广告标小卡、顶部轮播与底部横幅；
+- `运营推荐视频位`（`includeOperator`）：默认开启，独立控制详情页右侧强插的运营推荐视频卡（想保留官方运营推荐视频只需关这一项）。
 
 ## 安装方法
 
@@ -86,6 +93,8 @@ https://gh-proxy.com/https://raw.githubusercontent.com/dtsummery/bili-toolkit/ma
 
 > jsDelivr 对分支有缓存，刚推送后可能要等几分钟才同步最新代码；想立即装最新版可用下方的 raw 链接。
 
+> **关于「检查更新」**：脚本已内置 `@updateURL` / `@downloadURL`（指向 jsDelivr）。通过上方链接安装的脚本可直接在篡改猴里点「检查更新」升级；手动复制粘贴代码安装的脚本没有更新地址，建议从链接装一次以绑定更新地址。
+
 GitHub Raw 直连（更新最快，需能访问 GitHub）：
 
 ```text
@@ -108,7 +117,7 @@ https://raw.githubusercontent.com/dtsummery/bili-toolkit/main/bili-toolkit.user.
 - **自由拖动位置**：按住右侧悬浮小胶囊拖动即可把它放到任意位置；展开面板后按住标题栏（「B站小工具」那一行）拖动也能移动整个面板。位置按**距屏幕右上角（右边缘、上边缘）的像素偏移**自动保存，刷新页面或打开其它 B 站页面都会回到你放好的位置（窗口缩放导致超出屏幕时只做视觉收窄，不会覆盖你保存的位置）；
 - **点击与拖拽互不干扰**：移动不到 4px 视为点击（小胶囊正常打开面板、标题栏正常折叠），拖动超过 4px 松手后不会误触弹窗、误折叠或误关面板；`✕` 关闭按钮不参与拖拽；
 - 勾选/取消模块最上方的复选框：一键启用或停用整个模块；
-- 展开模块内部小开关：细调 6 类按键、`接口过滤`、`创作推广`；
+- 展开模块内部小开关：细调 6 类按键、`接口过滤`、`创作推广`、`详情页右侧推广`、`运营推荐视频位`；
 - `全部拦截` / `全部放行`：一键调整快捷键模块所有类别；
 - `恢复默认配置`：两个模块都恢复默认开启与默认选项；
 - `隐藏悬浮入口`：收起小胶囊（隐藏后可在控制台输入 `__biliTools.panel()` 重新唤出面板并恢复入口）；
@@ -125,11 +134,12 @@ __biliTools.modules()                                  // 查看全部模块状�
 __biliTools.panel()                                    // 打开设置面板
 __biliTools.disable('shortcut-blocker')                // 关闭快捷键防误触模块
 __biliTools.enable('shortcut-blocker')                 // 开启快捷键防误触模块
-__biliTools.disable('block-promoted')                  // 关闭首页推广屏蔽（立即恢复被隐藏的卡片）
+__biliTools.disable('block-promoted')                  // 关闭推广视频屏蔽（立即恢复被隐藏的卡片）
 __biliTools.setOption('shortcut-blocker', 'letters', false) // 只放行字母键
 __biliTools.setOption('block-promoted', 'includeCreative', false) // 不屏蔽创作推广
+__biliTools.setOption('block-promoted', 'includeOperator', false) // 保留详情页右侧运营推荐视频卡
 __biliTools.promoted.stats()                           // 查看推广屏蔽统计（隐藏数/接口剔除数）
-__biliTools.promoted.scan()                            // 立即手动扫描一次首页卡片
+__biliTools.promoted.scan()                            // 立即手动扫描一次推广卡片
 __biliTools.keys.probe('q')                            // 查 q 键当前会不会被拦截
 __biliTools.keys.diag()                                // 打印快捷键模块诊断表
 __biliTools.keys.reset()                               // 快捷键模块恢复全部拦截并清旧配置
@@ -155,7 +165,7 @@ bili-toolkit/
 │   │   └── registry.js         # 模块注册表、生命周期、选项持久化、开关调度
 │   ├── modules/
 │   │   ├── shortcut-blocker.js # 模块 1：快捷键防误触
-│   │   └── block-promoted.js   # 模块 2：首页推广视频屏蔽
+│   │   └── block-promoted.js   # 模块 2：推广视频屏蔽（首页 + 视频详情页右侧）
 │   ├── ui/
 │   │   └── panel.js            # 「B站小工具」Shadow DOM 设置面板
 │   └── main.js                 # 入口装配与 window 控制台 API
@@ -183,5 +193,5 @@ npm test
 ## 来源与许可
 
 - 快捷键防误触模块功能源自上游开源项目 **[cgy141514/bilibili-qwerg-blocker](https://github.com/cgy141514/bilibili-qwerg-blocker)**（v1.5.0 改进版），原作者：cgy141514；
-- 本次重做为模块化「B站小工具」并新增首页推广视频屏蔽模块；
+- 本次重做为模块化「B站小工具」并新增推广视频屏蔽模块（首页推荐流 + 视频详情页右侧）；
 - 许可：MIT。

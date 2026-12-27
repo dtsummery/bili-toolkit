@@ -1,7 +1,7 @@
 {
   "name": "bili-toolkit",
-  "version": "2.1.0",
-  "description": "B站小工具 — 模块化油猴工具箱：快捷键防误触 + 首页推广视频屏蔽",
+  "version": "2.2.0",
+  "description": "B站小工具 — 模块化油猴工具箱：快捷键防误触 + 首页与视频详情页推广视频屏蔽",
   "private": true,
   "type": "module",
   "scripts": {

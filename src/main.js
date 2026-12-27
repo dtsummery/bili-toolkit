@@ -1,10 +1,10 @@
 import { createStore } from "./core/store.js";
 import { createModuleRegistry } from "./core/registry.js";
 import { createShortcutBlockerDefinition } from "./modules/shortcut-blocker.js";
-import { createBlockPromotedDefinition, isHomepageLocation } from "./modules/block-promoted.js";
+import { createBlockPromotedDefinition, isHomepageLocation, isVideoDetailLocation } from "./modules/block-promoted.js";
 import { createToolkitPanel } from "./ui/panel.js";
 
-export const TOOLKIT_VERSION = "2.1.0";
+export const TOOLKIT_VERSION = "2.2.0";
 
 /**
  * 组装 B站小工具：core store/registry + 各功能模块 + 设置面板 + 控制台 API。
@@ -57,6 +57,7 @@ export function bootToolkit(env) {
     closePanel: function () { if (panel) panel.close(); },
     reset: function () { registry.resetAll(); },
     isHomepage: function () { return isHomepageLocation(env.location); },
+    isVideoDetail: function () { return isVideoDetailLocation(env.location); },
     promoted: {
       stats: function () { return promoted.getStats(); },
       scan: function () { return promoted.scanNow(); },
@@ -94,7 +95,7 @@ export function bootToolkit(env) {
 
   win.__biliTools = api;
   win['B站小工具'] = api;
-  console.log('[B站小工具] v' + TOOLKIT_VERSION + ' 已就绪' + (isFrame ? '（iframe：仅启用快捷键模块）' : '（快捷键防误触、首页推广屏蔽）') + '；点击右侧「B站小工具」小胶囊或控制台输入 __biliTools.panel() 打开设置');
+  console.log('[B站小工具] v' + TOOLKIT_VERSION + ' 已就绪' + (isFrame ? '（iframe：仅启用快捷键模块）' : '（快捷键防误触、推广视频屏蔽）') + '；点击右侧「B站小工具」小胶囊或控制台输入 __biliTools.panel() 打开设置');
   return { api, registry, store, panel, shortcut, promoted };
 }
 
