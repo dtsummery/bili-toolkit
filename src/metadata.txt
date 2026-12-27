@@ -2,8 +2,8 @@
 // @name         B站小工具
 // @name:en      Bilibili Toolkit
 // @namespace    https://github.com/dtsummery/bili-toolkit
-// @updateURL    https://cdn.jsdelivr.net/gh/dtsummery/bili-toolkit@main/bili-toolkit.user.js
-// @downloadURL  https://cdn.jsdelivr.net/gh/dtsummery/bili-toolkit@main/bili-toolkit.user.js
+// @updateURL    https://raw.githubusercontent.com/dtsummery/bili-toolkit/main/bili-toolkit.user.js
+// @downloadURL  https://raw.githubusercontent.com/dtsummery/bili-toolkit/main/bili-toolkit.user.js
 // @version      2.2.0
 // @description  B站实用小工具集合：播放器快捷键防误触（保留方向键与 Esc，6 类按键自由开关，双层拦截防误触三连）与推广视频屏蔽（首页推荐流 + 视频详情页右侧推广/游戏/运营推荐卡，接口过滤 + 卡片隐藏自动补位）。模块化独立开关，内置统一设置面板。
 // @description:en Bilibili toolkit: player shortcut blocker (preserves arrow keys & Esc) and promoted-video blocker for homepage feed and video detail sidebar. Modular toggles with a unified settings panel.

@@ -93,7 +93,7 @@ https://gh-proxy.com/https://raw.githubusercontent.com/dtsummery/bili-toolkit/ma
 
 > jsDelivr 对分支有缓存，刚推送后可能要等几分钟才同步最新代码；想立即装最新版可用下方的 raw 链接。
 
-> **关于「检查更新」**：脚本已内置 `@updateURL` / `@downloadURL`（指向 jsDelivr）。通过上方链接安装的脚本可直接在篡改猴里点「检查更新」升级；手动复制粘贴代码安装的脚本没有更新地址，建议从链接装一次以绑定更新地址。
+> **关于「检查更新」**：脚本已内置 `@updateURL` / `@downloadURL`（指向 GitHub raw 源站，推送后立即可查新，不走 jsDelivr 最长 12 小时的分支缓存）。建议从下方 GitHub Raw 链接安装一次以绑定更新地址；之后直接在篡改猴点「检查更新」即可升级（手动复制粘贴代码安装的脚本没有更新地址，不支持一键检查更新）。
 
 GitHub Raw 直连（更新最快，需能访问 GitHub）：
 
