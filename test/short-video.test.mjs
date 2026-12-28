@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseDurationSeconds, isShortDurationText, SHORT_HIDDEN_ATTR } from '../src/modules/block-short-video.js';
+import { parseDurationSeconds, isShortDurationText, SHORT_HIDDEN_ATTR, SHORT_GRID_ALIGN_CSS, SHORT_STYLE_ID } from '../src/modules/block-short-video.js';
 import { STORE_KEY } from '../src/core/store.js';
 import { bootToolkit } from '../src/main.js';
 import { createMockEnv } from './helpers.mjs';
@@ -187,4 +187,17 @@ test('持久化与面板数字输入框：改 minutes 即时生效、输入聚�
   assert.equal(t2.shortVideo.getStats().enabled, true, '重启后开关状态保留');
   assert.equal(t2.shortVideo.getStats().minutes, 4.5, '重启后分钟数保留');
   assert.ok(isShortMarked(c2.outer));
+});
+
+test('首页网格对齐 CSS：仅在存在短视频隐藏标记时通过 :has 生效，且不动内联样式', () => {
+  const env = createMockEnv();
+  const doc = env.document;
+  const t = bootToolkit(env);
+  let st = null;
+  for (const c of doc.head.children) { if (c.id === SHORT_STYLE_ID) { st = c; break; } }
+  assert.ok(st, '短视频模块样式已注入');
+  assert.ok(st.textContent.includes('[data-bili-tool-short="1"] { display: none !important; }'));
+  assert.ok(SHORT_GRID_ALIGN_CSS.includes(':has([data-bili-tool-short="1"])'), '行高覆盖仅在 :has 匹配时生效');
+  assert.ok(SHORT_GRID_ALIGN_CSS.includes('grid-template-rows: none !important') && SHORT_GRID_ALIGN_CSS.includes('margin-top: 0 !important'));
+  assert.ok(st.textContent.includes(SHORT_GRID_ALIGN_CSS));
 });

@@ -4,7 +4,7 @@
 // @namespace    https://github.com/dtsummery/bili-toolkit
 // @updateURL    https://raw.githubusercontent.com/dtsummery/bili-toolkit/main/bili-toolkit.user.js
 // @downloadURL  https://raw.githubusercontent.com/dtsummery/bili-toolkit/main/bili-toolkit.user.js
-// @version      2.3.0
+// @version      2.3.1
 // @description  B站实用小工具集合：播放器快捷键防误触（保留方向键与 Esc，6 类按键自由开关，双层拦截防误触三连）推广视频屏蔽（首页推荐流 + 视频详情页右侧）与短视频时长过滤（屏蔽 N 分钟以内的视频，阈值可调，独立开关）。
 // @description:en Bilibili toolkit: player shortcut blocker (preserves arrow keys & Esc) promoted-video blocker (homepage & video detail sidebar) and short-video duration filter. Modular toggles with a unified settings panel.
 // @author       dtsummery
@@ -254,7 +254,7 @@
      * 放行：方向键、Esc、Tab、F1-F12、修饰键、Ctrl/Alt/Meta 组合键、输入法组合中、输入框/可编辑区。
      */
 
-    const SHORTCUT_VERSION_COMPAT = "2.3.0";
+    const SHORTCUT_VERSION_COMPAT = "2.3.1";
 
     const SHORTCUT_GROUPS = [
       { id: "letters", label: "字母", desc: "Q 点赞 · W 投币 · E 收藏 · R 三连 · G 关注 · F 全屏 · M 静音 · D 弹幕" },
@@ -1115,6 +1115,8 @@
      * 判定规则：时长 ≤ N 分钟（默认 3 分钟，可配置 0.5–120 分钟，支持小数如 1.5）即隐藏；无时长或 00:00 占位的卡片不动。
      * 隔离设计：用独立属性 data-bili-tool-short="1" + 独立 <style> 隐藏，不改内联 style.display，
      *           因此与推广屏蔽等模块同时开启、分别关闭时都互不干扰，关闭本模块完整还原。
+     * 首页网格对齐：B站首页按 :nth-child 写死子项 margin-top 与容器 grid-template-rows，display:none 补位后序号与视觉行错位；
+     *           用 :has() 在存在隐藏格子时接管首页网格行高与行距，隐藏清零/关闭开关后自动还原原生样式。此模块不碰内联 display 与 fetch。
      */
 
     const { isHomepageLocation, isVideoDetailLocation } = __require("src/modules/block-promoted.js");
@@ -1128,7 +1130,11 @@
     const DETAIL_CANDIDATE_SELECTOR = ".video-page-card-small, .video-page-operator-card-small, .bili-video-card";
     const DETAIL_EXCLUDE_ANCESTOR_SELECTOR = ".up-panel-container, .video-pod, .danmaku-box";
     const DURATION_SELECTOR = ".bili-video-card__stats__duration, .duration";
-    const SHORT_STYLE_CSS = '[data-bili-tool-short="1"] { display: none !important; }';
+    const SHORT_GRID_ALIGN_CSS = [
+      '.bili-feed4 .container.is-version8:has([data-bili-tool-short="1"]) { grid-template-rows: none !important; grid-auto-rows: auto !important; row-gap: 24px !important; }',
+      '.bili-feed4 .container.is-version8:has([data-bili-tool-short="1"]) > * { margin-top: 0 !important; }',
+    ].join('\n');
+    const SHORT_STYLE_CSS = '[data-bili-tool-short="1"] { display: none !important; }\n' + SHORT_GRID_ALIGN_CSS;
 
     /** 解析 "mm:ss" 或 "h:mm:ss" 为秒数；非法、空、00:00 返回 null。 */
     function parseDurationSeconds(text) {
@@ -1404,7 +1410,7 @@
       };
     }
 
-    Object.assign(__exports, {"SHORT_HIDDEN_ATTR": SHORT_HIDDEN_ATTR, "SHORT_HIDDEN_VALUE": SHORT_HIDDEN_VALUE, "SHORT_STYLE_ID": SHORT_STYLE_ID, "parseDurationSeconds": parseDurationSeconds, "isShortDurationText": isShortDurationText, "createBlockShortVideoDefinition": createBlockShortVideoDefinition});
+    Object.assign(__exports, {"SHORT_HIDDEN_ATTR": SHORT_HIDDEN_ATTR, "SHORT_HIDDEN_VALUE": SHORT_HIDDEN_VALUE, "SHORT_STYLE_ID": SHORT_STYLE_ID, "SHORT_GRID_ALIGN_CSS": SHORT_GRID_ALIGN_CSS, "parseDurationSeconds": parseDurationSeconds, "isShortDurationText": isShortDurationText, "createBlockShortVideoDefinition": createBlockShortVideoDefinition});
   });
 
   __define("src/ui/panel.js", function (__exports, __require) {
@@ -1791,7 +1797,7 @@
 
         host = el('div');
         host.id = 'bili-toolkit-root';
-        host.setAttribute('data-bili-toolkit-ui', '2.3.0');
+        host.setAttribute('data-bili-toolkit-ui', '2.3.1');
         host.style.cssText = 'position:fixed;top:110px;right:14px;left:auto;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;width:auto;height:auto;';
 
         shadow = host.attachShadow({ mode: 'open' });
@@ -1823,7 +1829,7 @@
         const fold = el('span', 'fold', '▾');
         foldEl = fold;
         const title = el('span', 'title', 'B站小工具');
-        const ver = el('span', 'ver', 'v2.3.0');
+        const ver = el('span', 'ver', 'v2.3.1');
         sumEl = el('span', 'sum', '');
         const cbClose = el('span', 'close', '✕');
         closeBtn = cbClose;
@@ -1966,7 +1972,7 @@
     const { createBlockShortVideoDefinition } = __require("src/modules/block-short-video.js");
     const { createToolkitPanel } = __require("src/ui/panel.js");
 
-    const TOOLKIT_VERSION = "2.3.0";
+    const TOOLKIT_VERSION = "2.3.1";
 
     /**
      * 组装 B站小工具：core store/registry + 各功能模块 + 设置面板 + 控制台 API。

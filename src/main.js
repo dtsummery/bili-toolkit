@@ -5,7 +5,7 @@ import { createBlockPromotedDefinition, isHomepageLocation, isVideoDetailLocatio
 import { createBlockShortVideoDefinition } from "./modules/block-short-video.js";
 import { createToolkitPanel } from "./ui/panel.js";
 
-export const TOOLKIT_VERSION = "2.3.0";
+export const TOOLKIT_VERSION = "2.3.1";
 
 /**
  * 组装 B站小工具：core store/registry + 各功能模块 + 设置面板 + 控制台 API。

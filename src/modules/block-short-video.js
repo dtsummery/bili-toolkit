@@ -4,6 +4,8 @@
  * 判定规则：时长 ≤ N 分钟（默认 3 分钟，可配置 0.5–120 分钟，支持小数如 1.5）即隐藏；无时长或 00:00 占位的卡片不动。
  * 隔离设计：用独立属性 data-bili-tool-short="1" + 独立 <style> 隐藏，不改内联 style.display，
  *           因此与推广屏蔽等模块同时开启、分别关闭时都互不干扰，关闭本模块完整还原。
+ * 首页网格对齐：B站首页按 :nth-child 写死子项 margin-top 与容器 grid-template-rows，display:none 补位后序号与视觉行错位；
+ *           用 :has() 在存在隐藏格子时接管首页网格行高与行距，隐藏清零/关闭开关后自动还原原生样式。此模块不碰内联 display 与 fetch。
  */
 
 import { isHomepageLocation, isVideoDetailLocation } from './block-promoted.js';
@@ -17,7 +19,11 @@ const DETAIL_ROOT_SELECTOR = ".right-container";
 const DETAIL_CANDIDATE_SELECTOR = ".video-page-card-small, .video-page-operator-card-small, .bili-video-card";
 const DETAIL_EXCLUDE_ANCESTOR_SELECTOR = ".up-panel-container, .video-pod, .danmaku-box";
 const DURATION_SELECTOR = ".bili-video-card__stats__duration, .duration";
-const SHORT_STYLE_CSS = '[data-bili-tool-short="1"] { display: none !important; }';
+export const SHORT_GRID_ALIGN_CSS = [
+  '.bili-feed4 .container.is-version8:has([data-bili-tool-short="1"]) { grid-template-rows: none !important; grid-auto-rows: auto !important; row-gap: 24px !important; }',
+  '.bili-feed4 .container.is-version8:has([data-bili-tool-short="1"]) > * { margin-top: 0 !important; }',
+].join('\n');
+const SHORT_STYLE_CSS = '[data-bili-tool-short="1"] { display: none !important; }\n' + SHORT_GRID_ALIGN_CSS;
 
 /** 解析 "mm:ss" 或 "h:mm:ss" 为秒数；非法、空、00:00 返回 null。 */
 export function parseDurationSeconds(text) {

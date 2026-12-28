@@ -381,7 +381,7 @@ export function createToolkitPanel(deps) {
 
     host = el('div');
     host.id = 'bili-toolkit-root';
-    host.setAttribute('data-bili-toolkit-ui', '2.3.0');
+    host.setAttribute('data-bili-toolkit-ui', '2.3.1');
     host.style.cssText = 'position:fixed;top:110px;right:14px;left:auto;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;width:auto;height:auto;';
 
     shadow = host.attachShadow({ mode: 'open' });
@@ -413,7 +413,7 @@ export function createToolkitPanel(deps) {
     const fold = el('span', 'fold', '▾');
     foldEl = fold;
     const title = el('span', 'title', 'B站小工具');
-    const ver = el('span', 'ver', 'v2.3.0');
+    const ver = el('span', 'ver', 'v2.3.1');
     sumEl = el('span', 'sum', '');
     const cbClose = el('span', 'close', '✕');
     closeBtn = cbClose;
