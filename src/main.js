@@ -2,9 +2,10 @@ import { createStore } from "./core/store.js";
 import { createModuleRegistry } from "./core/registry.js";
 import { createShortcutBlockerDefinition } from "./modules/shortcut-blocker.js";
 import { createBlockPromotedDefinition, isHomepageLocation, isVideoDetailLocation } from "./modules/block-promoted.js";
+import { createBlockShortVideoDefinition } from "./modules/block-short-video.js";
 import { createToolkitPanel } from "./ui/panel.js";
 
-export const TOOLKIT_VERSION = "2.2.0";
+export const TOOLKIT_VERSION = "2.3.0";
 
 /**
  * 组装 B站小工具：core store/registry + 各功能模块 + 设置面板 + 控制台 API。
@@ -20,6 +21,7 @@ export function bootToolkit(env) {
 
   registry.register(createShortcutBlockerDefinition());
   registry.register(createBlockPromotedDefinition());
+  registry.register(createBlockShortVideoDefinition());
   registry.startAll();
 
   const panel = isFrame ? null : createToolkitPanel({ env, registry, store });
@@ -39,6 +41,7 @@ export function bootToolkit(env) {
 
   const shortcut = registry.getInstance('shortcut-blocker');
   const promoted = registry.getInstance('block-promoted');
+  const shortVideo = registry.getInstance('block-short-video');
 
   const api = {
     name: 'B站小工具',
@@ -62,6 +65,10 @@ export function bootToolkit(env) {
       stats: function () { return promoted.getStats(); },
       scan: function () { return promoted.scanNow(); },
       unhideAll: function () { registry.setEnabled('block-promoted', false); },
+    },
+    shortVideo: {
+      stats: function () { return shortVideo.getStats(); },
+      scan: function () { return shortVideo.scanNow(); },
     },
     keys: {
       get state() { return shortcut.state; },
@@ -95,8 +102,8 @@ export function bootToolkit(env) {
 
   win.__biliTools = api;
   win['B站小工具'] = api;
-  console.log('[B站小工具] v' + TOOLKIT_VERSION + ' 已就绪' + (isFrame ? '（iframe：仅启用快捷键模块）' : '（快捷键防误触、推广视频屏蔽）') + '；点击右侧「B站小工具」小胶囊或控制台输入 __biliTools.panel() 打开设置');
-  return { api, registry, store, panel, shortcut, promoted };
+  console.log('[B站小工具] v' + TOOLKIT_VERSION + ' 已就绪' + (isFrame ? '（iframe：仅启用快捷键模块）' : '（快捷键防误触、推广视频屏蔽、短视频屏蔽）') + '；点击右侧「B站小工具」小胶囊或控制台输入 __biliTools.panel() 打开设置');
+  return { api, registry, store, panel, shortcut, promoted, shortVideo };
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__biliToolkitBooted) {

@@ -11,6 +11,7 @@ export const MODULE_ORDER = [
   "src/core/registry.js",
   "src/modules/shortcut-blocker.js",
   "src/modules/block-promoted.js",
+  "src/modules/block-short-video.js",
   "src/ui/panel.js",
   "src/main.js",
 ];

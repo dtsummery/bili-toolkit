@@ -81,6 +81,11 @@ const PANEL_CSS = `
 .opt input { margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
 .opt .k { font-weight: 600; white-space: nowrap; }
 .opt .d { color: var(--sub); font-size: 11px; line-height: 1.4; }
+.num-row { display: flex; align-items: center; gap: 6px; padding: 4px 2px; flex-wrap: wrap; }
+.num-row .k { font-weight: 600; white-space: nowrap; }
+.num-row input { width: 64px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; }
+.num-row .unit { color: var(--sub); font-size: 11px; }
+.num-row .d { color: var(--sub); font-size: 11px; width: 100%; line-height: 1.4; }
 .acts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
 .btn { flex: 1; min-width: 72px; padding: 4px 6px; text-align: center; border-radius: 5px; cursor: pointer; background: var(--soft); user-select: none; font-size: 11px; }
 .btn:hover { background: var(--hover); }
@@ -274,12 +279,20 @@ export function createToolkitPanel(deps) {
       if (!ref) continue;
       ref.cb.checked = item.enabled;
       ref.modBox.classList.toggle('off', !item.enabled);
-      ref.optWrap.style.display = item.enabled && item.panel.toggles.length > 0 ? '' : 'none';
+      const hasControls = item.panel.toggles.length > 0 || (item.panel.numbers && item.panel.numbers.length > 0);
+      ref.optWrap.style.display = item.enabled && hasControls ? '' : 'none';
       ref.statsEl.textContent = item.panel.statsText || '';
       ref.statsEl.style.display = item.panel.statsText ? '' : 'none';
       for (const t of item.panel.toggles) {
         const tcb = ref.optInputs[t.key];
         if (tcb) tcb.checked = t.value === true;
+      }
+      for (const n of (item.panel.numbers || [])) {
+        const nInp = ref.numInputs[n.key];
+        if (nInp && doc.activeElement !== nInp) {
+          const nextVal = String(n.value);
+          if (nInp.value !== nextVal) nInp.value = nextVal;
+        }
       }
     }
     applyVisibility();
@@ -315,6 +328,30 @@ export function createToolkitPanel(deps) {
       optInputs[t.key] = icb;
     });
 
+    const numInputs = {};
+    (item.panel.numbers || []).forEach(function (n) {
+      const row = el('div', 'num-row');
+      row.appendChild(el('span', 'k', n.label));
+      const inp = el('input');
+      inp.type = 'number';
+      if (n.min !== undefined) inp.setAttribute('min', String(n.min));
+      if (n.max !== undefined) inp.setAttribute('max', String(n.max));
+      if (n.step !== undefined) inp.setAttribute('step', String(n.step));
+      inp.value = String(n.value);
+      inp.setAttribute('data-opt-key', n.key);
+      inp.addEventListener('change', function () {
+        registry.setOption(item.id, n.key, Number(inp.value));
+        const entry = registry.getEntry(item.id);
+        if (entry && entry.options) inp.value = String(entry.options[n.key]);
+        refresh();
+      });
+      row.appendChild(inp);
+      if (n.unit) row.appendChild(el('span', 'unit', n.unit));
+      if (n.desc) row.appendChild(el('div', 'd', n.desc));
+      optWrap.appendChild(row);
+      numInputs[n.key] = inp;
+    });
+
     if (item.panel.actions && item.panel.actions.length) {
       const acts = el('div', 'acts');
       item.panel.actions.forEach(function (a) {
@@ -333,7 +370,7 @@ export function createToolkitPanel(deps) {
     const statsEl = el('div', 'stat', item.panel.statsText || '');
     modBox.appendChild(statsEl);
 
-    moduleRefs[item.id] = { modBox, cb, optWrap, optInputs, statsEl };
+    moduleRefs[item.id] = { modBox, cb, optWrap, optInputs, numInputs, statsEl };
     return modBox;
   }
 
@@ -344,7 +381,7 @@ export function createToolkitPanel(deps) {
 
     host = el('div');
     host.id = 'bili-toolkit-root';
-    host.setAttribute('data-bili-toolkit-ui', '2.2.0');
+    host.setAttribute('data-bili-toolkit-ui', '2.3.0');
     host.style.cssText = 'position:fixed;top:110px;right:14px;left:auto;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;width:auto;height:auto;';
 
     shadow = host.attachShadow({ mode: 'open' });
@@ -356,7 +393,7 @@ export function createToolkitPanel(deps) {
     entryBtn = el('div', 'entry');
     entryBtn.title = '点击打开 B站小工具；按住可拖动位置';
     entryBtn.appendChild(el('b', '', 'B站小工具'));
-    entryBadge = el('span', '', '2/2');
+    entryBadge = el('span', '', '3/3');
     entryBtn.appendChild(entryBadge);
     entryBtn.addEventListener('pointerdown', function (e) { startDrag(e, entryBtn, false); });
     entryBtn.addEventListener('click', function (e) {
@@ -376,7 +413,7 @@ export function createToolkitPanel(deps) {
     const fold = el('span', 'fold', '▾');
     foldEl = fold;
     const title = el('span', 'title', 'B站小工具');
-    const ver = el('span', 'ver', 'v2.2.0');
+    const ver = el('span', 'ver', 'v2.3.0');
     sumEl = el('span', 'sum', '');
     const cbClose = el('span', 'close', '✕');
     closeBtn = cbClose;

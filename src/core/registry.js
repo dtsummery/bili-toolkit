@@ -124,7 +124,7 @@ export function createModuleRegistry(env, store) {
           description: e.def.description,
           enabled: e.enabled === true,
           options: e.options,
-          panel: e.instance && typeof e.instance.getPanelModel === 'function' ? e.instance.getPanelModel() : { toggles: [], actions: [] },
+          panel: e.instance && typeof e.instance.getPanelModel === 'function' ? e.instance.getPanelModel() : { toggles: [], numbers: [], actions: [] },
           stats: e.instance && typeof e.instance.getStats === 'function' ? e.instance.getStats() : {},
         };
       });

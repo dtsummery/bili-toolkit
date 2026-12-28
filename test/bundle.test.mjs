@@ -48,8 +48,12 @@ test("打包后的 .user.js 在模拟浏览器沙箱中端到端启动并工作"
   assert.equal(api.version, TOOLKIT_VERSION);
   assert.equal(env.window.__biliToolkitBooted, true);
   const mods = api.modules();
-  assert.equal(mods.length, 2);
-  assert.ok(mods.every(m => m.enabled));
+  assert.equal(mods.length, 3);
+  assert.ok(mods.filter(m => m.id !== 'block-short-video').every(m => m.enabled), '快捷键与推广模块默认开启');
+  assert.equal(mods.find(m => m.id === 'block-short-video').enabled, false, '短视频屏蔽默认关闭，避免误隐藏');
+  assert.equal(api.enable('block-short-video'), true);
+  assert.equal(api.shortVideo.stats().enabled, true);
+  assert.equal(api.disable('block-short-video'), true);
   assert.equal(api.isHomepage(), true);
 
   // 面板可通过 API 打开（Shadow DOM 挂在 body 下）
